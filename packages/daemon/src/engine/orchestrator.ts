@@ -656,7 +656,27 @@ export class Orchestrator {
           const reflexModel =
             reflex.provider === "local-mlx" ? "qwen3-vl-2b-8bit-scorer" : "reflex";
 
-          if (reflex.recommendedTier === "spoken_answer_only") {
+          if (reflex.recommendedTier === "spoken_answer_only" && !this.plannerRouter.hasExternalPlanner()) {
+            const visibleTitles = Array.from(
+              new Set(
+                currentSnapshot.axNodes
+                  .map((n) => (n.title || n.value || "").trim())
+                  .filter((t) => t.length >= 2 && t.length <= 48),
+              ),
+            ).slice(0, 6);
+            const appLabel = currentSnapshot.activeAppName || "your Mac";
+            const titlePart = currentSnapshot.activeWindowTitle
+              ? `: ${currentSnapshot.activeWindowTitle}`
+              : "";
+            const urlPart = currentSnapshot.activeUrl ? ` (${currentSnapshot.activeUrl})` : "";
+            const detailsPart =
+              visibleTitles.length > 0
+                ? ` Visible items include ${visibleTitles.join(", ")}.`
+                : "";
+            const setupHint =
+              " Connect ChatGPT, OpenCode, or Claude in Menu Bar → Accounts for full AI vision and clicking.";
+            const spokenAnswer = `You're in ${appLabel}${titlePart}${urlPart}.${detailsPart}${setupHint}`;
+
             batchTier = reflexTier;
             batchProvider = reflex.provider;
             batchModel = reflexModel;
@@ -664,11 +684,11 @@ export class Orchestrator {
             batchActions = [
               {
                 type: "speak",
-                text: `Active window is ${currentSnapshot.activeAppName}: ${currentSnapshot.activeWindowTitle}`,
+                text: spokenAnswer,
               },
               {
                 type: "done",
-                summary: `Answered verbally for ${currentSnapshot.activeAppName}`,
+                summary: spokenAnswer,
               },
             ];
           } else if (

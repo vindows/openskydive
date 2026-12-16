@@ -39,6 +39,10 @@ private struct LocalMlxConfigSyncPayload: Encodable, Sendable {
     let LOCAL_MLX_URL: String
 }
 
+private struct SecretsConfigSyncPayload: Encodable, Sendable {
+    let keys: [String: String]
+}
+
 private struct LocalStatusResponse: Decodable, Sendable {
     struct SidecarInfo: Decodable, Sendable {
         let ok: Bool?
@@ -436,6 +440,42 @@ public final class DaemonIPCClient: ObservableObject {
         }
     }
 
+    /// Syncs all non-empty API keys & ChatGPT SIWC tokens from macOS Keychain to the running daemon.
+    public func syncKeychainSecretsToDaemon() {
+        let env = secretsStore.daemonEnvironmentVariables()
+        guard !env.isEmpty else { return }
+        postDaemonSecretsPatch(env)
+    }
+
+    /// Explicitly removes a cleared Keychain secret from the running daemon's in-memory config.
+    public func clearDaemonSecret(for key: SecretKey) {
+        postDaemonSecretsPatch([key.environmentVariableName: ""])
+    }
+
+    public func dismissLastTurnSummary() {
+        lastTurnSummary = nil
+    }
+
+    private func postDaemonSecretsPatch(_ keys: [String: String]) {
+        guard let endpoint = Self.daemonHTTPURL(from: daemonURLString, path: "/api/config"),
+              let body = try? encoder.encode(SecretsConfigSyncPayload(keys: keys))
+        else {
+            return
+        }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 5
+        request.httpBody = body
+
+        let finalRequest = request
+        let activeSession = session
+        Task {
+            _ = try? await activeSession.data(for: finalRequest)
+        }
+    }
+
     public func refreshLocalStatus() {
         guard let endpoint = Self.daemonHTTPURL(from: daemonURLString, path: "/api/local/status") else {
             return
@@ -640,6 +680,7 @@ public final class DaemonIPCClient: ObservableObject {
             if let mode = voiceEngine?.voiceMode {
                 syncVoiceModeToDaemon(mode)
             }
+            syncKeychainSecretsToDaemon()
             refreshLocalStatus()
         }
     }
@@ -826,7 +867,13 @@ public final class DaemonIPCClient: ObservableObject {
 
     private func captureCurrentSnapshot(includeImage: Bool) async -> ScreenSnapshot? {
         if let streamEngine = streamCaptureEngine, streamEngine.isStreaming {
-            return try? await streamEngine.captureSnapshotWithFallback(includeImage: includeImage)
+            if let streamSnap = try? await streamEngine.captureSnapshotWithFallback(includeImage: includeImage) {
+                // If AX tree from the continuous stream is sparse (e.g. third-party browser / WebView),
+                // use ScreenCaptureEngine so Apple Vision OCR supplements clickable screen text.
+                if !includeImage || streamSnap.axNodes.count >= 12 {
+                    return streamSnap
+                }
+            }
         }
         return try? await captureEngine.captureSnapshot(includeImage: includeImage)
     }
@@ -1165,9 +1212,17 @@ public final class DaemonIPCClient: ObservableObject {
             takeoverMonitor.isAgentActing = false
             liveCursorPosition = nil
             lastLatencyMs = totalLatencyMs
-            lastTurnSummary = summary
+            let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existing = lastTurnSummary,
+               !existing.isEmpty,
+               (trimmedSummary.isEmpty || trimmedSummary.hasPrefix("Answered verbally"))
+            {
+                // Preserve richer spoken text captured from `.speak` action during this turn.
+            } else if !trimmedSummary.isEmpty {
+                lastTurnSummary = trimmedSummary
+            }
             daemonState = status == .failed ? .error : .idle
-            statusMessage = summary
+            statusMessage = lastTurnSummary ?? summary
             pendingConfirmation = nil
             refreshLocalStatus()
         }
@@ -1213,8 +1268,18 @@ public final class DaemonIPCClient: ObservableObject {
                     continue
                 }
 
+                if case let .speak(text) = action {
+                    let trimmedSpeak = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedSpeak.isEmpty {
+                        self.lastTurnSummary = trimmedSpeak
+                    }
+                }
+
                 if case let .done(summary) = action {
-                    self.lastTurnSummary = summary
+                    let trimmedDone = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedDone.isEmpty && (self.lastTurnSummary?.isEmpty ?? true) {
+                        self.lastTurnSummary = trimmedDone
+                    }
                     self.send(
                         .actionResult(
                             turnId: turnId,

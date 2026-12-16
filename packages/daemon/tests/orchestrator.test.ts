@@ -4,7 +4,7 @@ import type {
   DaemonToClientMessage,
   ScreenSnapshot,
 } from "@openskydive/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConfigManager, loadConfigFromEnv } from "../src/config.js";
 import { Orchestrator } from "../src/engine/orchestrator.js";
 import { DecisionProviderRouter } from "../src/providers/decision.js";
@@ -386,5 +386,75 @@ describe("Orchestrator observe-act-verify loop", () => {
     expect(turn2.status).toBe("aborted");
     expect(elapsedMs2).toBeLessThan(25);
     expect(orch2.getState()).toBe("paused_takeover");
+  });
+
+  it("spoken_answer_only delegates to System 2 Vision LLM when configured and synthesizes rich offline summary otherwise", async () => {
+    // 1. Offline mode (no external planner): includes visible AX labels + helpful account hint
+    const offlineCm = new ConfigManager(
+      loadConfigFromEnv({}, { preferredDecisionProvider: "local-heuristic", secrets: {} }),
+    );
+    const offlineOrch = new Orchestrator({
+      configManager: offlineCm,
+      decisionRouter: new DecisionProviderRouter(offlineCm),
+      plannerRouter: new PlannerProviderRouter(offlineCm, new OpenAISiwcClient()),
+    });
+
+    const offlineTurn = await offlineOrch.submitInstruction({
+      text: "What's on my screen right now?",
+      snapshot: makeMailSnapshot(),
+    });
+    expect(offlineTurn.status).toBe("completed");
+    expect(offlineTurn.summary).toContain("Mail");
+    expect(offlineTurn.summary).toContain("Send");
+    expect(offlineTurn.summary).toContain("Menu Bar");
+
+    // 2. Configured external planner: delegates spoken screen question to System 2 instead of hardcoded stub
+    const visionFetch: typeof fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  actions: [
+                    { type: "speak", text: "You have an email draft ready to send in Mail." },
+                    { type: "done", summary: "You have an email draft ready to send in Mail." },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const onlineCm = new ConfigManager(
+      loadConfigFromEnv(
+        {},
+        {
+          preferredDecisionProvider: "local-heuristic",
+          preferredPlannerProvider: "deepseek",
+          secrets: { DEEPSEEK_API_KEY: "ds-test-key" },
+        },
+      ),
+    );
+    const onlineOrch = new Orchestrator({
+      configManager: onlineCm,
+      decisionRouter: new DecisionProviderRouter(onlineCm),
+      plannerRouter: new PlannerProviderRouter(
+        onlineCm,
+        new OpenAISiwcClient({ fetchFn: visionFetch }),
+        visionFetch,
+      ),
+    });
+
+    const onlineTurn = await onlineOrch.submitInstruction({
+      text: "What's on my screen right now?",
+      snapshot: makeMailSnapshot(),
+    });
+    expect(onlineTurn.status).toBe("completed");
+    expect(onlineTurn.summary).toContain("email draft ready to send");
+    expect(visionFetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -89,6 +89,12 @@ public final class OpenSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        monitor.onDoubleTapVoiceToggle = { [weak pill] in
+            Task { @MainActor [weak pill] in
+                pill?.toggleWisprVoiceCapture()
+            }
+        }
+
         self.blackoutManager = blackout
         self.captureEngine = capture
         self.streamCaptureEngine = streamCapture

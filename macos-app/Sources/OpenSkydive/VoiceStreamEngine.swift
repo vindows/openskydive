@@ -206,6 +206,8 @@ public final class VoiceStreamEngine: ObservableObject {
     private static let bargeInRMSThreshold: Double = 0.095
     private static let bargeInRequiredConsecutiveChunks: Int = 2
     private static let handsFreeSilenceFinalizeSec: TimeInterval = 1.15
+    private static let autoSendSilenceFinalizeSec: TimeInterval = 0.95
+    private static let autoSendMaxIdleTimeoutSec: TimeInterval = 7.0
     private static let maxRecognitionSessionSec: TimeInterval = 52.0
     private static let finalizationGraceTimeoutNs: UInt64 = 350_000_000 // 350 ms grace for SFSpeech final result
 
@@ -225,6 +227,7 @@ public final class VoiceStreamEngine: ObservableObject {
 
     @Published public private(set) var isStreaming: Bool = false
     @Published public private(set) var isPushToTalkActive: Bool = false
+    @Published public private(set) var isManualDictationActive: Bool = false
     @Published public private(set) var isFinalizingUtterance: Bool = false
     @Published public private(set) var isSpeechDetected: Bool = false
     @Published public private(set) var currentRMSLevel: Double = 0.0
@@ -255,9 +258,10 @@ public final class VoiceStreamEngine: ObservableObject {
     private var hasInstalledTap: Bool = false
     nonisolated private let observerCleaner = VoiceObserverCleanupBox()
 
-    private var isManualDictationActive: Bool = false
     private var isHandsFreeUtteranceActive: Bool = false
     private var lastVoiceActivityMono: CFAbsoluteTime = 0
+    private var manualDictationStartedAt: CFAbsoluteTime = 0
+    private var hasHeardSpeechInManualDictation: Bool = false
     private var consecutiveBargeInChunks: Int = 0
     private var didTriggerBargeInForCurrentSpeech: Bool = false
 
@@ -326,21 +330,48 @@ public final class VoiceStreamEngine: ObservableObject {
 
     public func toggleManualRecording() {
         if isManualDictationActive || isPushToTalkActive {
+            let hadWords = !partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             isManualDictationActive = false
             isPushToTalkActive = false
-            finalizeCurrentUtterance(stopEngineIfPushToTalk: voiceMode == .pushToTalk)
+            hasHeardSpeechInManualDictation = false
+            if hadWords {
+                finalizeCurrentUtterance(stopEngineIfPushToTalk: voiceMode == .pushToTalk)
+            } else {
+                if voiceMode == .pushToTalk {
+                    stopAudioEngineInternal()
+                }
+                onAudioChunk?(
+                    VoiceAudioChunkPayload(
+                        pcm16Base64: "",
+                        sampleRateHz: Self.sampleRateHz,
+                        transcriptPartial: nil,
+                        isFinal: true,
+                        rmsLevel: 0
+                    )
+                )
+            }
         } else {
-            isManualDictationActive = true
-            if let pending = pendingFinalization {
-                completePendingFinalization(for: pending.sessionId)
-            }
-            partialTranscript = ""
-            errorMessage = nil
-            if isAgentBusyProvider?() == true {
-                onBargeIn?()
-            }
-            startAudioEngineIfNeeded(beginRecognitionImmediately: true)
+            startAutoSendDictation()
         }
+    }
+
+    /// Starts Wispr Flow–style dictation that automatically sends the command once the speaker finishes talking.
+    public func startAutoSendDictation() {
+        guard !isManualDictationActive else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        isManualDictationActive = true
+        hasHeardSpeechInManualDictation = false
+        manualDictationStartedAt = now
+        lastVoiceActivityMono = now
+        if let pending = pendingFinalization {
+            completePendingFinalization(for: pending.sessionId)
+        }
+        partialTranscript = ""
+        errorMessage = nil
+        if isAgentBusyProvider?() == true {
+            onBargeIn?()
+        }
+        startAudioEngineIfNeeded(beginRecognitionImmediately: true)
     }
 
     public func startHandsFreeMonitoringIfEnabled() {
@@ -512,6 +543,11 @@ public final class VoiceStreamEngine: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.activeRecognitionSessionId == sessionId else { return }
                 if let formattedText {
+                    let trimmed = formattedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && formattedText != self.partialTranscript {
+                        self.hasHeardSpeechInManualDictation = true
+                        self.lastVoiceActivityMono = CFAbsoluteTimeGetCurrent()
+                    }
                     self.partialTranscript = formattedText
                 }
                 if isFinalResult {
@@ -601,10 +637,64 @@ public final class VoiceStreamEngine: ObservableObject {
             startRecognitionSessionIfAvailable()
         }
 
-        // Push-to-talk or manual Pill dictation streams every chunk unconditionally.
-        if isPushToTalkActive || isManualDictationActive {
+        // Push-to-talk streams every chunk until the user releases Ctrl+Option.
+        if isPushToTalkActive {
             isSpeechDetected = rmsLevel >= Self.speechOnsetRMSThreshold
             let trimmedPartial = partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            onAudioChunk?(
+                VoiceAudioChunkPayload(
+                    pcm16Base64: pcm16Base64,
+                    sampleRateHz: Self.sampleRateHz,
+                    transcriptPartial: trimmedPartial.isEmpty ? nil : trimmedPartial,
+                    isFinal: false,
+                    rmsLevel: rmsLevel
+                )
+            )
+            return
+        }
+
+        // Wispr Flow–style auto-send dictation (double-tap Option or single Mic click):
+        // streams live speech and automatically finalizes & executes ~0.95s after the speaker stops talking.
+        if isManualDictationActive {
+            let trimmedPartial = partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rmsLevel >= Self.speechOnsetRMSThreshold {
+                isSpeechDetected = true
+                hasHeardSpeechInManualDictation = true
+                lastVoiceActivityMono = now
+            } else {
+                isSpeechDetected = false
+            }
+
+            if hasHeardSpeechInManualDictation && !trimmedPartial.isEmpty {
+                let silenceDuration = now - lastVoiceActivityMono
+                if silenceDuration >= Self.autoSendSilenceFinalizeSec {
+                    isManualDictationActive = false
+                    hasHeardSpeechInManualDictation = false
+                    finalizeCurrentUtterance(stopEngineIfPushToTalk: voiceMode == .pushToTalk)
+                    return
+                }
+            } else if !hasHeardSpeechInManualDictation
+                && manualDictationStartedAt > 0
+                && (now - manualDictationStartedAt) >= Self.autoSendMaxIdleTimeoutSec
+            {
+                // Auto-cancel if user double-tapped accidentally and stayed silent.
+                isManualDictationActive = false
+                hasHeardSpeechInManualDictation = false
+                if voiceMode == .pushToTalk {
+                    stopAudioEngineInternal()
+                }
+                onAudioChunk?(
+                    VoiceAudioChunkPayload(
+                        pcm16Base64: "",
+                        sampleRateHz: Self.sampleRateHz,
+                        transcriptPartial: nil,
+                        isFinal: true,
+                        rmsLevel: 0
+                    )
+                )
+                return
+            }
+
             onAudioChunk?(
                 VoiceAudioChunkPayload(
                     pcm16Base64: pcm16Base64,

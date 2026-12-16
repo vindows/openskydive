@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Carbon.HIToolbox
 import CoreGraphics
@@ -6,6 +7,7 @@ import Foundation
 
 public enum HIDActuatorError: LocalizedError {
     case abortedByHumanTakeover
+    case accessibilityPermissionRequired
     case eventCreationFailed(String)
     case unsupportedHotkey(String)
     case invalidURL(String)
@@ -17,6 +19,8 @@ public enum HIDActuatorError: LocalizedError {
         switch self {
         case .abortedByHumanTakeover:
             return "Action aborted immediately due to human takeover."
+        case .accessibilityPermissionRequired:
+            return "Accessibility permission is required to click or type. Enable OpenSkydive in System Settings → Privacy & Security → Accessibility."
         case let .eventCreationFailed(detail):
             return "Failed to synthesize CGEvent: \(detail)"
         case let .unsupportedHotkey(key):
@@ -272,6 +276,7 @@ public final class HIDActuator: @unchecked Sendable {
     }
 
     private func performScroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws {
+        try ensureAccessibilityPermission()
         try await moveCursorSmoothly(to: point, speed: .fast, isDragging: false)
         try ensureNotAborted()
 
@@ -309,13 +314,10 @@ public final class HIDActuator: @unchecked Sendable {
             return cached.bounds.center.cgPoint
         }
 
-        // Live fallback against the frontmost non-self application if no cached snapshot contains this node ID.
+        // Live fallback against the active non-self application if no cached snapshot contains this node ID.
         let liveTarget: (pid: pid_t, bundleId: String)? = await MainActor.run {
-            guard let front = NSWorkspace.shared.frontmostApplication,
-                  front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                  let bundleId = front.bundleIdentifier,
-                  bundleId != Bundle.main.bundleIdentifier,
-                  bundleId != "com.openskydive.app"
+            guard let front = ActiveTargetAppTracker.shared.resolveTargetApplication(),
+                  let bundleId = front.bundleIdentifier
             else {
                 return nil
             }
@@ -336,6 +338,7 @@ public final class HIDActuator: @unchecked Sendable {
         defaultSpeed: CursorSpeed,
         axNodes: [AXNode]?
     ) async throws {
+        try ensureAccessibilityPermission()
         if let axNodeId, !axNodeId.isEmpty,
            let targetCenter = await resolveAXNodeCenter(for: axNodeId, from: axNodes)
         {
@@ -420,7 +423,7 @@ public final class HIDActuator: @unchecked Sendable {
     // MARK: - App Focus, URL, AppleScript, Shell & Speech
 
     @MainActor
-    private func performFocusApp(appName: String, bundleId: String?) throws {
+    private func performFocusApp(appName: String, bundleId: String?) async throws {
         if let bundleId, !bundleId.isEmpty {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
             if let app = running.first {
@@ -435,25 +438,91 @@ public final class HIDActuator: @unchecked Sendable {
             }
         }
 
-        let lowered = appName.lowercased()
-        if let runningMatch = NSWorkspace.shared.runningApplications.first(where: {
-            ($0.localizedName?.lowercased() == lowered)
-                || ($0.bundleIdentifier?.lowercased() == lowered)
+        let trimmedName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidateNames: [String] = [trimmedName]
+        let lowerTrimmed = trimmedName.lowercased()
+        if lowerTrimmed.hasPrefix("apple ") {
+            candidateNames.append(String(trimmedName.dropFirst(6)).trimmingCharacters(in: .whitespaces))
+        }
+        if lowerTrimmed.hasPrefix("the ") {
+            candidateNames.append(String(trimmedName.dropFirst(4)).trimmingCharacters(in: .whitespaces))
+        }
+        if lowerTrimmed.hasSuffix(" app") {
+            candidateNames.append(String(trimmedName.dropLast(4)).trimmingCharacters(in: .whitespaces))
+        }
+        let normalizedCandidates = candidateNames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let loweredSet = Set(normalizedCandidates.map { $0.lowercased() })
+
+        // 1. Check already-running applications (exact then substring match).
+        let runningApps = NSWorkspace.shared.runningApplications
+        if let exactRunning = runningApps.first(where: { app in
+            if let name = app.localizedName?.lowercased(), loweredSet.contains(name) { return true }
+            if let bid = app.bundleIdentifier?.lowercased(), loweredSet.contains(bid) { return true }
+            return false
         }) {
-            runningMatch.activate()
+            exactRunning.activate()
             return
         }
 
-        let appPath = "/Applications/\(appName).app"
-        if FileManager.default.fileExists(atPath: appPath) {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.openApplication(
-                at: URL(fileURLWithPath: appPath),
-                configuration: config,
-                completionHandler: nil
-            )
-            return
+        // 2. Search all standard macOS application directories (/Applications, /System/Applications, Utilities, ~/Applications).
+        let fm = FileManager.default
+        let searchDirectories: [URL] = [
+            URL(fileURLWithPath: "/Applications"),
+            URL(fileURLWithPath: "/System/Applications"),
+            URL(fileURLWithPath: "/System/Applications/Utilities"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        ]
+
+        for candidate in normalizedCandidates {
+            for dir in searchDirectories {
+                let exactURL = dir.appendingPathComponent("\(candidate).app")
+                if fm.fileExists(atPath: exactURL.path) {
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = true
+                    NSWorkspace.shared.openApplication(at: exactURL, configuration: config, completionHandler: nil)
+                    return
+                }
+            }
+        }
+
+        // Case-insensitive directory scan for apps like "reminders" -> "Reminders.app".
+        for dir in searchDirectories {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+                continue
+            }
+            if let matchedURL = items.first(where: { url in
+                guard url.pathExtension.lowercased() == "app" else { return false }
+                let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+                return loweredSet.contains(stem)
+            }) {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                NSWorkspace.shared.openApplication(at: matchedURL, configuration: config, completionHandler: nil)
+                return
+            }
+        }
+
+        // 3. Fallback to macOS LaunchServices `/usr/bin/open -a <name>` (resolves Spotlight / nested apps).
+        for candidate in normalizedCandidates.reversed() {
+            let launched = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                process.arguments = ["-a", candidate]
+                process.standardOutput = Pipe()
+                process.standardError = Pipe()
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    return process.terminationStatus == 0
+                } catch {
+                    return false
+                }
+            }.value
+            if launched {
+                return
+            }
         }
 
         throw HIDActuatorError.applicationNotFound(bundleId ?? appName)
@@ -463,6 +532,17 @@ public final class HIDActuator: @unchecked Sendable {
     private func performOpenURL(urlString: String) throws {
         guard let url = URL(string: urlString) else {
             throw HIDActuatorError.invalidURL(urlString)
+        }
+        // Prefer opening URLs in whichever browser the user currently has in front of them
+        // instead of hijacking focus to the system default browser.
+        if let activeApp = ActiveTargetAppTracker.shared.resolveTargetApplication(),
+           ActiveTargetAppTracker.isBrowserApplication(activeApp),
+           let browserURL = activeApp.bundleURL
+        {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([url], withApplicationAt: browserURL, configuration: config, completionHandler: nil)
+            return
         }
         NSWorkspace.shared.open(url)
     }
@@ -529,12 +609,19 @@ public final class HIDActuator: @unchecked Sendable {
 
     // MARK: - Event Tagging & Keycode Mapping
 
+    private func ensureAccessibilityPermission() throws {
+        guard AXIsProcessTrusted() else {
+            throw HIDActuatorError.accessibilityPermissionRequired
+        }
+    }
+
     private func postMouseEvent(
         type: CGEventType,
         at point: CGPoint,
         button: CGMouseButton,
         clickState: Int64
     ) throws {
+        try ensureAccessibilityPermission()
         let source = CGEventSource(stateID: .hidSystemState)
         guard let event = CGEvent(
             mouseEventSource: source,
@@ -551,6 +638,7 @@ public final class HIDActuator: @unchecked Sendable {
     }
 
     private func postKey(keyCode: CGKeyCode, flags: CGEventFlags, source: CGEventSource?) throws {
+        try ensureAccessibilityPermission()
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
         else {

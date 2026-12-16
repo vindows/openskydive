@@ -12,23 +12,54 @@ const KNOWN_APPS: Record<string, { appName: string; bundleId: string }> = {
   safari: { appName: "Safari", bundleId: "com.apple.Safari" },
   chrome: { appName: "Google Chrome", bundleId: "com.google.Chrome" },
   "google chrome": { appName: "Google Chrome", bundleId: "com.google.Chrome" },
+  arc: { appName: "Arc", bundleId: "company.thebrowser.Browser" },
+  dia: { appName: "Dia", bundleId: "company.thebrowser.dia" },
+  comet: { appName: "Comet", bundleId: "ai.perplexity.comet" },
+  brave: { appName: "Brave Browser", bundleId: "com.brave.Browser" },
+  edge: { appName: "Microsoft Edge", bundleId: "com.microsoft.edgemac" },
   firefox: { appName: "Firefox", bundleId: "org.mozilla.firefox" },
   finder: { appName: "Finder", bundleId: "com.apple.finder" },
   mail: { appName: "Mail", bundleId: "com.apple.mail" },
   notes: { appName: "Notes", bundleId: "com.apple.Notes" },
   terminal: { appName: "Terminal", bundleId: "com.apple.Terminal" },
   iterm: { appName: "iTerm2", bundleId: "com.googlecode.iterm2" },
+  warp: { appName: "Warp", bundleId: "dev.warp.Warp-Stable" },
   slack: { appName: "Slack", bundleId: "com.tinyspeck.slackmacgap" },
   messages: { appName: "Messages", bundleId: "com.apple.MobileSMS" },
   calendar: { appName: "Calendar", bundleId: "com.apple.iCal" },
   reminders: { appName: "Reminders", bundleId: "com.apple.reminders" },
+  music: { appName: "Music", bundleId: "com.apple.Music" },
+  maps: { appName: "Maps", bundleId: "com.apple.Maps" },
+  photos: { appName: "Photos", bundleId: "com.apple.Photos" },
+  calculator: { appName: "Calculator", bundleId: "com.apple.calculator" },
+  facetime: { appName: "FaceTime", bundleId: "com.apple.FaceTime" },
+  preview: { appName: "Preview", bundleId: "com.apple.Preview" },
+  xcode: { appName: "Xcode", bundleId: "com.apple.dt.Xcode" },
+  "activity monitor": { appName: "Activity Monitor", bundleId: "com.apple.ActivityMonitor" },
   vscode: { appName: "Visual Studio Code", bundleId: "com.microsoft.VSCode" },
   "vs code": { appName: "Visual Studio Code", bundleId: "com.microsoft.VSCode" },
   cursor: { appName: "Cursor", bundleId: "com.todesktop.230313mzl4w4u92" },
   settings: { appName: "System Settings", bundleId: "com.apple.systempreferences" },
   "system settings": { appName: "System Settings", bundleId: "com.apple.systempreferences" },
+  "system preferences": { appName: "System Settings", bundleId: "com.apple.systempreferences" },
   spotify: { appName: "Spotify", bundleId: "com.spotify.client" },
+  notion: { appName: "Notion", bundleId: "notion.id" },
+  linear: { appName: "Linear", bundleId: "com.linear" },
+  figma: { appName: "Figma", bundleId: "com.figma.Desktop" },
+  discord: { appName: "Discord", bundleId: "com.hnc.Discord" },
+  whatsapp: { appName: "WhatsApp", bundleId: "net.whatsapp.WhatsApp" },
+  zoom: { appName: "zoom.us", bundleId: "us.zoom.xos" },
 };
+
+function lookupKnownApp(rawName: string): { appName: string; bundleId: string } | undefined {
+  const lower = rawName.trim().toLowerCase();
+  if (KNOWN_APPS[lower]) return KNOWN_APPS[lower];
+  const stripped = lower
+    .replace(/^(?:the|apple|mac|macos)\s+/i, "")
+    .replace(/\s+app$/i, "")
+    .trim();
+  return KNOWN_APPS[stripped];
+}
 
 const MULTI_STEP_OR_PLANNING_REGEX =
   /(?:^|[\s"'])\/canvas\b|\b(and\s+then|then\s+|multi-?step|canvas\s+shapes?|compose\s+(?:an?\s+)?(?:email|mail|message|reply)|draft\s+(?:an?\s+)?(?:email|mail|message|reply|note|post)|write\s+an?\s+(?:email|message|reply)|subject\b|body\b|add\s+(?:a\s+)?(?:task|todo|item)|create\s+(?:a\s+)?(?:task|todo|event)|type\s+.+\s+(?:into|in)\s+|enter\s+.+\s+(?:into|in)\s+|fill\s+|search\s+for\s+|find\s+and\s+|what\s+is|why\s+is|how\s+do|summarize|explain)\b/i;
@@ -167,7 +198,7 @@ function matchFocusApp(instruction: string, snapshot: ScreenSnapshot): AgentActi
   );
   if (explicitMatch) {
     const rawName = explicitMatch[1].trim().replace(/[.!?]+$/, "");
-    const known = KNOWN_APPS[rawName.toLowerCase()];
+    const known = lookupKnownApp(rawName);
     if (known) {
       return { type: "focus_app", appName: known.appName, bundleId: known.bundleId };
     }
@@ -179,7 +210,7 @@ function matchFocusApp(instruction: string, snapshot: ScreenSnapshot): AgentActi
   const openMatch = instruction.match(/^(?:open|launch)\s+(.+?)$/i);
   if (openMatch) {
     const rawName = openMatch[1].trim().replace(/[.!?]+$/, "");
-    const known = KNOWN_APPS[rawName.toLowerCase()];
+    const known = lookupKnownApp(rawName);
     if (known) {
       // Only treat as focus_app if there isn't an exact AX button with the same name
       const exactAx = snapshot.axNodes.find(

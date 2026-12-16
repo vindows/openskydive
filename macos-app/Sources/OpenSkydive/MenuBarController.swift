@@ -416,6 +416,8 @@ private struct MenuBarSettingsView: View {
                     Button("Sign Out") {
                         try? secretsStore.delete(.openAIAccessToken)
                         try? secretsStore.delete(.openAIRefreshToken)
+                        ipcClient.clearDaemonSecret(for: .openAIAccessToken)
+                        ipcClient.clearDaemonSecret(for: .openAIRefreshToken)
                         refreshSavedSecrets()
                         providerFeedback = "Signed out of ChatGPT."
                     }
@@ -465,6 +467,7 @@ private struct MenuBarSettingsView: View {
                         if savedKeys.contains(key) {
                             Button("Clear") {
                                 try? secretsStore.delete(key)
+                                ipcClient.clearDaemonSecret(for: key)
                                 keyDrafts[key] = ""
                                 refreshSavedSecrets()
                                 providerFeedback = "Removed \(key.displayName)."
@@ -523,7 +526,7 @@ private struct MenuBarSettingsView: View {
 
     private var footerBar: some View {
         HStack {
-            Text("⌃Space Bar · Esc×2 Stop")
+            Text("⌥⌥ Voice · ⌃Space Bar · Esc×2 Stop")
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary)
             Spacer()
@@ -553,9 +556,10 @@ private struct MenuBarSettingsView: View {
         guard !value.isEmpty else { return }
         do {
             try secretsStore.set(value, for: key)
+            ipcClient.syncKeychainSecretsToDaemon()
             keyDrafts[key] = ""
             refreshSavedSecrets()
-            providerFeedback = "Saved \(key.displayName)."
+            providerFeedback = "Saved \(key.displayName) & synced."
         } catch {
             providerFeedback = error.localizedDescription
         }
@@ -594,6 +598,7 @@ private struct MenuBarSettingsView: View {
                     config: .openAISIWCDefault,
                     store: secretsStore
                 )
+                ipcClient.syncKeychainSecretsToDaemon()
                 refreshSavedSecrets()
                 providerFeedback = "Connected to ChatGPT."
             } catch {

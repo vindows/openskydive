@@ -934,7 +934,7 @@ public final class SCStreamCaptureEngine: NSObject, ObservableObject, SCStreamOu
         jpegBase64: String?,
         redactedBundles: [String]
     ) -> ScreenSnapshot {
-        let frontApp = NSWorkspace.shared.frontmostApplication
+        let frontApp = ActiveTargetAppTracker.shared.resolveTargetApplication()
         let activeBundleId = frontApp?.bundleIdentifier ?? ""
         let activeAppName = frontApp?.localizedName ?? "Unknown"
 

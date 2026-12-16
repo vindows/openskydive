@@ -565,6 +565,17 @@ export async function createDaemonServer(
             accessToken: latestSecrets.OPENAI_SIWC_ACCESS_TOKEN,
             refreshToken: latestSecrets.OPENAI_SIWC_REFRESH_TOKEN,
           });
+        } else if (
+          body &&
+          typeof body === "object" &&
+          (("OPENAI_SIWC_ACCESS_TOKEN" in (body as Record<string, unknown>)) ||
+            ("keys" in (body as Record<string, unknown>) &&
+              typeof (body as Record<string, unknown>).keys === "object" &&
+              (body as Record<string, unknown>).keys !== null &&
+              "OPENAI_SIWC_ACCESS_TOKEN" in
+                ((body as Record<string, unknown>).keys as Record<string, unknown>)))
+        ) {
+          siwcClient.setTokens(null);
         }
         sendJson(res, 200, updated);
       } catch (err) {

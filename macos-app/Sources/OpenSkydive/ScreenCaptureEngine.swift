@@ -31,6 +31,114 @@ public struct EncodedScreenshot: Sendable {
     public let heightPx: Int
 }
 
+/// Tracks the most recent active non-OpenSkydive application so screenshots, AX trees, and URL opens
+/// always target the user's real foreground app even when OpenSkydive's Floating Pill has focus.
+@MainActor
+public final class ActiveTargetAppTracker {
+    public static let shared = ActiveTargetAppTracker()
+
+    private static let browserBundleSubstrings: [String] = [
+        "com.apple.safari",
+        "com.google.chrome",
+        "org.chromium",
+        "company.thebrowser",
+        "com.brave.browser",
+        "org.mozilla.firefox",
+        "com.microsoft.edgemac",
+        "ai.perplexity.comet",
+        "com.operasoftware.opera",
+        "com.vivaldi.vivaldi",
+        "app.zen-browser",
+        "com.kagi.kagimacos",
+        "com.sigmaos",
+        "net.imput.helium",
+        "org.torproject.torbrowser",
+        "net.waterfox",
+        "one.ablaze.floorp"
+    ]
+
+    private static let browserNameKeywords: [String] = [
+        "safari", "chrome", "chromium", "arc", "dia", "brave", "firefox",
+        "edge", "comet", "opera", "vivaldi", "zen", "orion", "helium", "sigmaos"
+    ]
+
+    private var lastTargetApp: NSRunningApplication?
+
+    private init() {
+        if let front = NSWorkspace.shared.frontmostApplication, !Self.isSelfApplication(front) {
+            lastTargetApp = front
+        }
+
+        _ = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            let pid = app.processIdentifier
+            Task { @MainActor in
+                guard let resolved = NSRunningApplication(processIdentifier: pid) else { return }
+                if !ActiveTargetAppTracker.isSelfApplication(resolved) {
+                    ActiveTargetAppTracker.shared.lastTargetApp = resolved
+                }
+            }
+        }
+    }
+
+    public static func isSelfApplication(_ app: NSRunningApplication) -> Bool {
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            return true
+        }
+        if let selfBundle = Bundle.main.bundleIdentifier,
+           let appBundle = app.bundleIdentifier,
+           selfBundle == appBundle
+        {
+            return true
+        }
+        return app.bundleIdentifier == "com.openskydive.app"
+    }
+
+    public static func isBrowserApplication(_ app: NSRunningApplication) -> Bool {
+        let bundle = (app.bundleIdentifier ?? "").lowercased()
+        if browserBundleSubstrings.contains(where: { bundle.contains($0) }) || bundle.contains("browser") {
+            return true
+        }
+        let name = (app.localizedName ?? "").lowercased()
+        return browserNameKeywords.contains(where: { name == $0 || name.contains($0) })
+    }
+
+    public func resolveTargetApplication() -> NSRunningApplication? {
+        if let front = NSWorkspace.shared.frontmostApplication, !Self.isSelfApplication(front) {
+            lastTargetApp = front
+            return front
+        }
+        if let tracked = lastTargetApp, !tracked.isTerminated, !Self.isSelfApplication(tracked) {
+            return tracked
+        }
+        // Fallback: find the topmost standard on-screen window owned by another application.
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+        if let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for info in windowList {
+                let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+                guard layer == 0 else { continue }
+                guard let ownerPid = info[kCGWindowOwnerPID as String] as? pid_t, ownerPid != selfPid else {
+                    continue
+                }
+                if let app = NSRunningApplication(processIdentifier: ownerPid),
+                   app.activationPolicy == .regular,
+                   !Self.isSelfApplication(app)
+                {
+                    lastTargetApp = app
+                    return app
+                }
+            }
+        }
+        return nil
+    }
+}
+
 @MainActor
 public final class ScreenCaptureEngine {
     nonisolated public static let defaultMaxDimensionPx: Int = 1280
@@ -162,7 +270,7 @@ public final class ScreenCaptureEngine {
 
         let (filter, redactedBundles) = blackoutManager.makeContentFilter(for: selectedDisplay, from: content)
 
-        let frontApp = NSWorkspace.shared.frontmostApplication
+        let frontApp = ActiveTargetAppTracker.shared.resolveTargetApplication()
         let activeBundleId = frontApp?.bundleIdentifier ?? ""
         let activeAppName = frontApp?.localizedName ?? "Unknown"
 
@@ -226,10 +334,13 @@ public final class ScreenCaptureEngine {
                 quality: Self.defaultJpegQuality
             )
 
-            // Supplement sparse AX trees (canvas apps, games, unlabelled toolbars) with fast Apple Vision OCR.
-            if includeOCRFallback && mergedNodes.count < 8 && !isFrontBlacklisted {
+            // Supplement sparse AX trees (browsers, Electron/WebView apps, canvas apps) with fast Apple Vision OCR.
+            if includeOCRFallback && mergedNodes.count < 40 && !isFrontBlacklisted {
                 let ocrNodes = await ocrCollector.recognizeText(in: cgImage, display: displayInfo)
-                mergedNodes.append(contentsOf: ocrNodes)
+                let existingTitles = Set(mergedNodes.map { $0.title.lowercased() })
+                for node in ocrNodes where !existingTitles.contains(node.title.lowercased()) {
+                    mergedNodes.append(node)
+                }
             }
         }
 

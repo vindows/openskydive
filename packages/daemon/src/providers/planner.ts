@@ -1351,7 +1351,34 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
         }
       }
 
-      if (verb === "switch to" || verb === "focus" || verb === "open app") {
+      if (verb === "switch to" || verb === "focus" || verb === "open app" || verb === "open") {
+        // For bare "open <target>", prefer clicking a matching on-screen item before focusing an app.
+        if (verb === "open" && nodes.length > 0) {
+          const directTarget = matchBestAxNode(targetName, nodes);
+          if (directTarget && directTarget.score >= 0.72) {
+            if (
+              stepAlreadyExecuted(
+                previousSteps,
+                (a) => a.type === "click" && a.axNodeId === directTarget.node.id,
+              )
+            ) {
+              return finish([{ type: "done", summary: `Opened ${directTarget.node.title || targetName}` }]);
+            }
+            const pt = centerOf(directTarget.node);
+            return finish([
+              {
+                type: "click",
+                x: pt.x,
+                y: pt.y,
+                button: "left",
+                clicks: 1,
+                axNodeId: directTarget.node.id,
+                label: directTarget.node.title || targetName,
+                speed,
+              },
+            ]);
+          }
+        }
         if (stepAlreadyExecuted(previousSteps, (a) => a.type === "focus_app")) {
           return finish([{ type: "done", summary: `Focused ${targetName}` }]);
         }
@@ -1416,7 +1443,7 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
     }
 
     // 8. Scroll
-    const scrollMatch = trimmed.match(/^scroll\s+(up|down|left|right)$/i);
+    const scrollMatch = trimmed.match(/^(?:please\s+)?scroll\s+(up|down|left|right)\b/i);
     if (scrollMatch) {
       if (previousSteps.length > 0) {
         return finish([{ type: "done", summary: `Scrolled ${scrollMatch[1]}` }]);
@@ -1435,7 +1462,7 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
 
     // 9. Click / generic target match
     const clickTarget = trimmed
-      .replace(/^(?:click|tap|press|select|hit|open|check)\s+(?:on\s+)?(?:the\s+)?/i, "")
+      .replace(/^(?:please\s+)?(?:click|tap|press|select|hit|open|check)\s+(?:on\s+)?(?:the\s+)?/i, "")
       .replace(/\s+(?:button|link|checkbox|tab|item)$/i, "")
       .trim();
 
@@ -1461,13 +1488,24 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
       }
     }
 
+    if (previousSteps.length > 0) {
+      return finish([
+        {
+          type: "done",
+          summary: `Completed ${previousSteps.length} step(s) for "${trimmed}"`,
+        },
+      ]);
+    }
+
+    const noTargetMessage = `No matching UI target found for "${trimmed}" in ${snapshot.activeAppName || "the active window"}. Connect ChatGPT, OpenCode, or Claude in Menu Bar → Accounts (or start Local MLX) for full AI vision & clicking.`;
     return finish([
       {
+        type: "speak",
+        text: noTargetMessage,
+      },
+      {
         type: "done",
-        summary:
-          previousSteps.length > 0
-            ? `Completed ${previousSteps.length} step(s) for "${trimmed}"`
-            : `No matching UI target found for "${trimmed}"`,
+        summary: noTargetMessage,
       },
     ]);
   }
@@ -1698,6 +1736,10 @@ export class PlannerProviderRouter {
 
   selectProvider(): PlannerProvider {
     return this.getOrderedProviders()[0] ?? this.localPlanner;
+  }
+
+  hasExternalPlanner(): boolean {
+    return this.getOrderedProviders().some((p) => p.name !== "local-planner");
   }
 
   async plan(input: PlannerInput): Promise<PlannerResult> {

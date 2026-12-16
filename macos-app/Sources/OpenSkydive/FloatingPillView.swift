@@ -121,6 +121,20 @@ public final class FloatingPillWindowController {
         }
     }
 
+    /// Wispr Flow–style toggle invoked by double-tapping Option (`⌥ ⌥`):
+    /// shows the pill without stealing focus from the user's active app and starts auto-send listening.
+    public func toggleWisprVoiceCapture() {
+        if voiceEngine.isManualDictationActive || voiceEngine.isPushToTalkActive {
+            voiceEngine.toggleManualRecording()
+        } else {
+            show(activateInput: false)
+            voiceEngine.startAutoSendDictation()
+            if ipcClient.daemonState == .idle {
+                ipcClient.daemonState = .listening
+            }
+        }
+    }
+
     private func positionAtTopCenter() {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let visible = screen.visibleFrame
@@ -161,6 +175,30 @@ public final class FloatingPillWindowController {
                 }
             }
             .store(in: &cancellables)
+
+        ipcClient.$lastTurnSummary
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] summary in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    if let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.show(activateInput: false)
+                    } else {
+                        self.resizeToFitContent()
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        voiceEngine.$isManualDictationActive
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    self.resizeToFitContent()
+                }
+            }
+            .store(in: &cancellables)
     }
 }
 
@@ -171,7 +209,6 @@ public struct FloatingPillView: View {
     @ObservedObject var streamCaptureEngine: SCStreamCaptureEngine
     @ObservedObject var voiceEngine: VoiceStreamEngine
 
-    @State private var inputMode: PillInputMode = .typing
     @State private var promptText: String = ""
     @State private var showQuickControls: Bool = false
     @FocusState private var isInputFocused: Bool
@@ -197,29 +234,37 @@ public struct FloatingPillView: View {
                     onDeny: { ipcClient.respondToConfirmation(approved: false) }
                 )
                 .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let summary = ipcClient.lastTurnSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !summary.isEmpty,
+                      !isVoiceListening
+            {
+                ResponseBubbleView(
+                    text: summary,
+                    isError: ipcClient.daemonState == .error,
+                    onDismiss: { ipcClient.dismissLastTurnSummary() }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .padding(8)
         .frame(width: 468)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: ipcClient.pendingConfirmation?.id)
-        .onChange(of: voiceEngine.partialTranscript) { _, newValue in
-            if inputMode == .voice {
-                promptText = newValue
-            }
-        }
+        .animation(.spring(response: 0.26, dampingFraction: 0.88), value: ipcClient.lastTurnSummary)
     }
 
-    private var shouldShowWaveform: Bool {
-        inputMode == .voice
+    private var isVoiceListening: Bool {
+        voiceEngine.isManualDictationActive
             || voiceEngine.isPushToTalkActive
-            || voiceEngine.isCapturingUtterance
+            || voiceEngine.isFinalizingUtterance
             || (voiceEngine.isHandsFreeEnabled && voiceEngine.isSpeechDetected)
     }
 
+    private var shouldShowWaveform: Bool {
+        isVoiceListening || voiceEngine.isCapturingUtterance
+    }
+
     private var shouldShowLiveVoiceTranscript: Bool {
-        inputMode == .voice
-            || voiceEngine.isPushToTalkActive
-            || voiceEngine.isFinalizingUtterance
+        isVoiceListening
     }
 
     private var pillBar: some View {
@@ -227,29 +272,29 @@ public struct FloatingPillView: View {
             LuminousOrb(
                 state: ipcClient.daemonState,
                 isConnected: ipcClient.connectionState == .connected,
-                isSpeaking: voiceEngine.isSpeechDetected || voiceEngine.isPushToTalkActive
+                isSpeaking: voiceEngine.isSpeechDetected || voiceEngine.isPushToTalkActive || voiceEngine.isManualDictationActive
             )
 
-            // Voice / Keyboard Toggle (Cmd+D)
+            // Wispr Flow Voice Toggle (double-tap Option or Cmd+D)
             Button {
-                toggleInputMode()
+                toggleVoiceCapture()
             } label: {
-                Image(systemName: inputMode == .voice ? "mic.fill" : "mic")
+                Image(systemName: isVoiceListening ? "mic.fill" : "mic")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(inputMode == .voice ? .white : .white.opacity(0.78))
+                    .foregroundColor(isVoiceListening ? .white : .white.opacity(0.78))
                     .frame(width: 30, height: 30)
                     .background(
                         Circle()
                             .fill(
-                                inputMode == .voice
-                                    ? Color(hex: "#38BDF8").opacity(0.85)
+                                isVoiceListening
+                                    ? Color(hex: "#38BDF8").opacity(0.90)
                                     : Color.white.opacity(0.10)
                             )
                     )
             }
             .buttonStyle(.plain)
             .keyboardShortcut("d", modifiers: .command)
-            .help("Switch between Voice and Typing (Cmd+D)")
+            .help("Start/stop voice — auto-runs when you finish speaking (Double-tap ⌥ or Cmd+D)")
 
             if shouldShowWaveform {
                 AudioRMSWaveformBar(
@@ -267,27 +312,10 @@ public struct FloatingPillView: View {
                         .lineLimit(1)
                         .truncationMode(.head)
                     Spacer(minLength: 4)
-                    if inputMode == .voice {
-                        Button {
-                            voiceEngine.toggleManualRecording()
-                        } label: {
-                            Text(voiceEngine.isCapturingUtterance ? "Done" : "Speak")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule()
-                                        .fill(voiceEngine.isCapturingUtterance ? Color(hex: "#EF4444") : Color(hex: "#38BDF8"))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
-                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                TextField("Ask OpenSkydive…", text: $promptText)
+                TextField("Ask OpenSkydive… or double-tap ⌥", text: $promptText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14, weight: .regular))
                     .foregroundColor(.white)
@@ -419,16 +447,16 @@ public struct FloatingPillView: View {
         if let err = voiceEngine.errorMessage, !err.isEmpty {
             return err
         }
-        if voiceEngine.isCapturingUtterance {
-            return "Listening…"
-        }
         if voiceEngine.isFinalizingUtterance {
-            return "Thinking…"
+            return "Running…"
+        }
+        if voiceEngine.isManualDictationActive || voiceEngine.isCapturingUtterance {
+            return "Listening — pause to run"
         }
         if voiceEngine.isHandsFreeEnabled {
             return "Listening — just speak"
         }
-        return "Hold ⌃⌥ or click Speak"
+        return "Double-tap ⌥ to speak"
     }
 
     private var isBusy: Bool {
@@ -440,18 +468,10 @@ public struct FloatingPillView: View {
         }
     }
 
-    private func toggleInputMode() {
-        if inputMode == .typing {
-            inputMode = .voice
-            if !voiceEngine.isHandsFreeEnabled && !voiceEngine.isCapturingUtterance {
-                voiceEngine.toggleManualRecording()
-            }
-        } else {
-            if !voiceEngine.isHandsFreeEnabled && voiceEngine.isCapturingUtterance {
-                voiceEngine.stop()
-            }
-            inputMode = .typing
-            isInputFocused = true
+    private func toggleVoiceCapture() {
+        voiceEngine.toggleManualRecording()
+        if voiceEngine.isManualDictationActive && ipcClient.daemonState == .idle {
+            ipcClient.daemonState = .listening
         }
     }
 
@@ -604,6 +624,50 @@ private struct ConfirmationCardView: View {
                     .stroke(Color.white.opacity(0.18), lineWidth: 0.9)
             }
             .shadow(color: Color.black.opacity(0.36), radius: 20, y: 10)
+        )
+    }
+}
+
+private struct ResponseBubbleView: View {
+    let text: String
+    let isError: Bool
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "sparkles")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(isError ? Color(hex: "#F59E0B") : Color(hex: "#38BDF8"))
+                .padding(.top, 2)
+
+            Text(text)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundColor(.white.opacity(0.92))
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white.opacity(0.55))
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(
+            ZStack {
+                FrostedGlassBackground(cornerRadius: 16)
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(red: 0.09, green: 0.10, blue: 0.14).opacity(0.74))
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 0.85)
+            }
+            .shadow(color: Color.black.opacity(0.30), radius: 18, y: 8)
         )
     }
 }

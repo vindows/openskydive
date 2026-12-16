@@ -14,17 +14,25 @@ public final class AXTreeCollector: Sendable {
     public static let electronAndChromiumBundleIds: Set<String> = [
         "com.google.Chrome",
         "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+        "ai.perplexity.comet",
         "com.microsoft.VSCode",
         "com.todesktop.230313mzl4w4u92",
         "com.tinyspeck.slackmacgap",
         "com.brave.Browser",
         "com.microsoft.edgemac",
-        "org.chromium.Chromium"
+        "org.chromium.Chromium",
+        "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi",
+        "app.zen-browser.zen",
+        "com.figma.Desktop",
+        "notion.id",
+        "com.linear"
     ]
 
-    public static let defaultTimeBudgetMs: UInt64 = 30
-    public static let defaultMaxNodes: Int = 150
-    private static let maxTraversalDepth: Int = 18
+    public static let defaultTimeBudgetMs: UInt64 = 110
+    public static let defaultMaxNodes: Int = 240
+    private static let maxTraversalDepth: Int = 22
 
     private static let interactiveRoles: Set<String> = [
         "AXButton",
@@ -79,11 +87,16 @@ public final class AXTreeCollector: Sendable {
 
         let appElement = AXUIElementCreateApplication(pid)
 
-        // Enable manual accessibility tree exposure on Chromium & Electron apps.
-        if Self.electronAndChromiumBundleIds.contains(bundleId) {
+        // Enable manual/enhanced accessibility tree exposure on Chromium, Electron, and third-party web browsers.
+        if Self.electronAndChromiumBundleIds.contains(bundleId) || !bundleId.hasPrefix("com.apple.") {
             _ = AXUIElementSetAttributeValue(
                 appElement,
                 "AXManualAccessibility" as CFString,
+                kCFBooleanTrue
+            )
+            _ = AXUIElementSetAttributeValue(
+                appElement,
+                "AXEnhancedUserInterface" as CFString,
                 kCFBooleanTrue
             )
         }

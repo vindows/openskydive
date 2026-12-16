@@ -101,6 +101,15 @@ describe("Tier 0 deterministic fast-path", () => {
       appName: "Mail",
       bundleId: "com.apple.mail",
     });
+
+    const remindersMatch = matchTier0("open Apple Reminders", makeSnapshot());
+    expect(remindersMatch).not.toBeNull();
+    expect(remindersMatch?.rule).toBe("focus_app");
+    expect(remindersMatch?.actions[0]).toEqual({
+      type: "focus_app",
+      appName: "Reminders",
+      bundleId: "com.apple.reminders",
+    });
   });
 
   it("handles URL opening and normalizes bare domains", () => {

@@ -21,6 +21,7 @@ import {
   DeepSeekPlannerProvider,
   GeminiComputerUsePlannerProvider,
   LocalDeterministicPlannerProvider,
+  PlannerProviderRouter,
   scaleGeminiNormalizedPoint,
 } from "../src/providers/planner.js";
 
@@ -533,5 +534,44 @@ describe("Planner Providers & OpenAI SIWC", () => {
     });
     expect(doneRes.actions).toHaveLength(1);
     expect(doneRes.actions[0].type).toBe("done");
+  });
+
+  it("Local Deterministic Planner handles natural scroll, bare open <app>, and spoken guidance on miss", async () => {
+    const planner = new LocalDeterministicPlannerProvider();
+    const snap = makeSnapshot(false);
+
+    const scrollRes = await planner.plan({
+      instruction: "please scroll down a bit",
+      snapshot: snap,
+    });
+    expect(scrollRes.actions[0]).toMatchObject({ type: "scroll", deltaY: 300 });
+
+    const openAppRes = await planner.plan({
+      instruction: "open Safari",
+      snapshot: snap,
+    });
+    expect(openAppRes.actions[0]).toMatchObject({ type: "focus_app", appName: "Safari" });
+
+    const missRes = await planner.plan({
+      instruction: "frobnicate the quantum widget",
+      snapshot: snap,
+    });
+    expect(missRes.actions.map((a) => a.type)).toEqual(["speak", "done"]);
+    expect(missRes.actions[0]).toMatchObject({
+      type: "speak",
+      text: expect.stringContaining("No matching UI target found"),
+    });
+  });
+
+  it("PlannerProviderRouter.hasExternalPlanner tracks live ConfigManager secret updates", () => {
+    const cm = new ConfigManager(loadConfigFromEnv({}, { secrets: {} }));
+    const router = new PlannerProviderRouter(cm, new OpenAISiwcClient({ fetchFn: vi.fn() }));
+    expect(router.hasExternalPlanner()).toBe(false);
+
+    cm.update({ keys: { ANTHROPIC_API_KEY: "sk-ant-test" } });
+    expect(router.hasExternalPlanner()).toBe(true);
+
+    cm.update({ keys: { ANTHROPIC_API_KEY: "" } });
+    expect(router.hasExternalPlanner()).toBe(false);
   });
 });

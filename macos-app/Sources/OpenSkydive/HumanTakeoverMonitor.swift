@@ -6,11 +6,17 @@ public final class HumanTakeoverMonitor {
     private static let escapeKeyCode: Int64 = Int64(kVK_Escape) // 53
     private static let spaceKeyCode: Int64 = Int64(kVK_Space)   // 49
     private static let doubleEscWindowSeconds: CFAbsoluteTime = 1.0
+    private static let doubleTapOptionWindowSeconds: CFAbsoluteTime = 0.42
+    private static let maxSingleOptionTapDurationSeconds: CFAbsoluteTime = 0.35
 
     private let stateLock = NSLock()
     private var _isAgentActing: Bool = false
     private var lastEscapeTimestamp: CFAbsoluteTime = 0
     private var isPushToTalkActive: Bool = false
+    private var isOptionDownAlone: Bool = false
+    private var optionDownTimestamp: CFAbsoluteTime = 0
+    private var optionTapInvalidated: Bool = false
+    private var lastCleanOptionTapReleaseTimestamp: CFAbsoluteTime = 0
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -23,6 +29,8 @@ public final class HumanTakeoverMonitor {
     public var onTogglePillOrVoice: (() -> Void)?
     /// Invoked when `Ctrl + Option` push-to-talk is held or released.
     public var onPushToTalkChanged: ((Bool) -> Void)?
+    /// Invoked when the user double-taps `Option (⌥ ⌥)` (Wispr Flow style) to start/stop auto-send voice capture.
+    public var onDoubleTapVoiceToggle: (() -> Void)?
 
     public var isAgentActing: Bool {
         get {
@@ -120,6 +128,10 @@ public final class HumanTakeoverMonitor {
 
         switch type {
         case .keyDown:
+            // Any non-modifier keypress invalidates an in-flight Option double-tap sequence.
+            optionTapInvalidated = true
+            lastCleanOptionTapReleaseTimestamp = 0
+
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             let flags = event.flags
@@ -161,6 +173,37 @@ public final class HumanTakeoverMonitor {
             if pttHeld != isPushToTalkActive {
                 isPushToTalkActive = pttHeld
                 onPushToTalkChanged?(pttHeld)
+            }
+
+            // Wispr Flow–style double-tap Option (⌥ ⌥) detection without other modifiers.
+            let altDown = flags.contains(.maskAlternate)
+            let otherModifiersDown = flags.contains(.maskControl)
+                || flags.contains(.maskCommand)
+                || flags.contains(.maskShift)
+
+            if otherModifiersDown {
+                isOptionDownAlone = false
+                optionTapInvalidated = true
+                lastCleanOptionTapReleaseTimestamp = 0
+            } else if altDown && !isOptionDownAlone {
+                isOptionDownAlone = true
+                optionDownTimestamp = CFAbsoluteTimeGetCurrent()
+                optionTapInvalidated = false
+            } else if !altDown && isOptionDownAlone {
+                isOptionDownAlone = false
+                let now = CFAbsoluteTimeGetCurrent()
+                if !optionTapInvalidated && (now - optionDownTimestamp) <= Self.maxSingleOptionTapDurationSeconds {
+                    if lastCleanOptionTapReleaseTimestamp > 0
+                        && (now - lastCleanOptionTapReleaseTimestamp) <= Self.doubleTapOptionWindowSeconds
+                    {
+                        lastCleanOptionTapReleaseTimestamp = 0
+                        onDoubleTapVoiceToggle?()
+                    } else {
+                        lastCleanOptionTapReleaseTimestamp = now
+                    }
+                } else {
+                    lastCleanOptionTapReleaseTimestamp = 0
+                }
             }
 
         case .leftMouseDown, .rightMouseDown:
