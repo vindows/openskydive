@@ -864,17 +864,21 @@ private struct OverlayCanvasView: View {
             case .box, .circle:
                 let hasLabel = !(annotation.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 if hasLabel || annotation.dismissible {
-                    let badgeOriginX: CGFloat
-                    let badgeOriginY: CGFloat
-                    if annotation.kind == .circle {
-                        let w = annotation.width ?? 64
-                        let h = annotation.height ?? w
-                        badgeOriginX = max(2, local.x - w / 2.0)
-                        badgeOriginY = max(2, local.y - h / 2.0 - 26)
-                    } else {
-                        badgeOriginX = local.x
-                        badgeOriginY = max(2, local.y - 26)
-                    }
+                    let badgeOrigin: CGPoint = {
+                        if annotation.kind == .circle {
+                            let w = annotation.width ?? 64
+                            let h = annotation.height ?? w
+                            return CGPoint(
+                                x: max(2, local.x - w / 2.0),
+                                y: max(2, local.y - h / 2.0 - 26)
+                            )
+                        } else {
+                            return CGPoint(
+                                x: local.x,
+                                y: max(2, local.y - 26)
+                            )
+                        }
+                    }()
 
                     HStack(spacing: 6) {
                         if let text = annotation.text, !text.isEmpty {
@@ -899,7 +903,7 @@ private struct OverlayCanvasView: View {
                     )
                     .opacity(hasLabel || isHovered ? 1.0 : 0.72)
                     .animation(.easeOut(duration: 0.15), value: isHovered)
-                    .offset(x: badgeOriginX, y: badgeOriginY)
+                    .offset(x: badgeOrigin.x, y: badgeOrigin.y)
                 }
 
             case .arrow:

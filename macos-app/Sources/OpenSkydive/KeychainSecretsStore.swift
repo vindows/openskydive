@@ -277,7 +277,7 @@ public enum LoopbackOAuthError: LocalizedError {
     }
 }
 
-public final class LoopbackPKCEOAuthHelper {
+public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.openskydive.oauth.loopback")
     private var listener: NWListener?
 

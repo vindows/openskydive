@@ -33,8 +33,8 @@ public struct EncodedScreenshot: Sendable {
 
 @MainActor
 public final class ScreenCaptureEngine {
-    public static let defaultMaxDimensionPx: Int = 1280
-    public static let defaultJpegQuality: CGFloat = 0.80
+    nonisolated public static let defaultMaxDimensionPx: Int = 1280
+    nonisolated public static let defaultJpegQuality: CGFloat = 0.80
 
     private let blackoutManager: PrivacyBlackoutManager
     private let axCollector: AXTreeCollector

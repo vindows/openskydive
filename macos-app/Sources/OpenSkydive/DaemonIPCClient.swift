@@ -168,8 +168,8 @@ private final class DaemonClientCleanupResources: @unchecked Sendable {
 
 @MainActor
 public final class DaemonIPCClient: ObservableObject {
-    public static let defaultWebSocketURL = "ws://127.0.0.1:4789/ws?role=actuator"
-    public static let defaultLocalMlxURL = "http://127.0.0.1:4791"
+    nonisolated public static let defaultWebSocketURL = "ws://127.0.0.1:4789/ws?role=actuator"
+    nonisolated public static let defaultLocalMlxURL = "http://127.0.0.1:4791"
 
     private static let daemonURLStorageKey = "com.openskydive.daemon.url"
     private static let localMlxURLStorageKey = "com.openskydive.localMlx.url"

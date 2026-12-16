@@ -304,9 +304,7 @@ public final class HIDActuator: @unchecked Sendable {
             return node.bounds.center.cgPoint
         }
 
-        axNodesLock.lock()
-        let cached = latestAXNodesById[axNodeId]
-        axNodesLock.unlock()
+        let cached = axNodesLock.withLock { latestAXNodesById[axNodeId] }
         if let cached {
             return cached.bounds.center.cgPoint
         }
