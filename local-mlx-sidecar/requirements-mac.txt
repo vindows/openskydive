@@ -1,0 +1,20 @@
+# Optional Apple Silicon MLX runtime dependencies for OpenSkydive Local Sidecar.
+# Not required on Linux/CI — the sidecar runs with zero external dependencies using
+# Python 3.12 stdlib on the deterministic "cpu-reference" backend.
+#
+# Hardware Profiles (auto-detected by mlx_backends.detect_hardware_profile()):
+#   - 16GB Unified Memory (< 28 GB RAM):
+#       System 2 CUA:  microsoft/Mage-VL-Cowork (4B Q4)
+#   - 32GB+ Unified Memory (>= 28 GB RAM):
+#       System 2 CUA:  Hcompany/Holo3-35B-A3B (Q4)
+#   - All Apple Silicon Profiles:
+#       System 1 Scorer: mlx-community/Qwen3-VL-2B-Instruct-8bit
+#       Grounder:        moondream-3
+
+mlx>=0.22
+mlx-vlm>=0.3
+moondream
+pillow
+numpy
+mlx-whisper
+kokoro-onnx

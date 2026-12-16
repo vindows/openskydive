@@ -1,0 +1,49 @@
+name: OpenSkydive
+options:
+  bundleIdPrefix: com.openskydive
+  deploymentTarget:
+    macOS: "14.2"
+  xcodeVersion: "15.2"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MACOSX_DEPLOYMENT_TARGET: "14.2"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    COMBINE_HIDPI_IMAGES: YES
+
+targets:
+  OpenSkydive:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.2"
+    sources:
+      - path: Sources/OpenSkydive
+    settings:
+      base:
+        PRODUCT_NAME: OpenSkydive
+        PRODUCT_BUNDLE_IDENTIFIER: com.openskydive.app
+        INFOPLIST_FILE: Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/OpenSkydive.entitlements
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+        SWIFT_STRICT_CONCURRENCY: minimal
+    dependencies:
+      - sdk: AppKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ScreenCaptureKit.framework
+      - sdk: Vision.framework
+      - sdk: ApplicationServices.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: ImageIO.framework
+      - sdk: AVFoundation.framework
+      - sdk: Speech.framework
+      - sdk: Security.framework
+      - sdk: Network.framework
+      - sdk: Carbon.framework
+      - sdk: CryptoKit.framework

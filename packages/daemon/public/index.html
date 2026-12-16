@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenSkydive — Live Control Console</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="desktop-stage">
+    <!-- Persistent Floating Mac Toolbar / Pill (Skydive + Clicky Aesthetic) -->
+    <header class="floating-toolbar-dock">
+      <form id="command-pill" class="floating-pill" autocomplete="off">
+        <span class="pill-orb-wrap" title="OpenSkydive status">
+          <span id="conn-dot" class="conn-dot"></span>
+          <span class="pill-orb-core"></span>
+        </span>
+
+        <button
+          type="button"
+          id="mode-toggle-btn"
+          class="pill-mic-btn"
+          title="Toggle Voice / Typing (Cmd+D)"
+          aria-label="Toggle Voice or Typing mode"
+        >
+          <span id="mode-icon" class="mode-glyph">🎙</span>
+          <span id="mode-label" class="sr-only">Text</span>
+        </button>
+
+        <input
+          id="instruction-input"
+          type="text"
+          class="pill-input"
+          placeholder="Ask OpenSkydive…"
+          aria-label="Instruction input"
+        />
+
+        <span id="daemon-state-label" class="pill-state-text">Ready</span>
+
+        <button type="submit" id="submit-btn" class="pill-send-btn" title="Run instruction" aria-label="Run">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="stop-btn"
+          class="pill-stop-btn"
+          title="Stop immediately (double-tap Esc)"
+          aria-label="Stop"
+        >
+          <span class="stop-square"></span>
+        </button>
+      </form>
+
+      <!-- Subtle floating settings/inspector button (drawer closed by default) -->
+      <div class="dock-corner-actions">
+        <button
+          type="button"
+          id="inspector-toggle-btn"
+          class="corner-glass-btn"
+          title="Open Settings & Inspector"
+          aria-label="Open Settings and Inspector"
+        >
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="3" y1="6" x2="17" y2="6" />
+            <circle cx="8" cy="6" r="1.8" fill="currentColor" />
+            <line x1="3" y1="14" x2="17" y2="14" />
+            <circle cx="13" cy="14" r="1.8" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Full-Bleed Live Desktop Viewport (Consumer End-User Stage) -->
+    <main class="stage-main">
+      <div class="mac-screen-frame">
+        <div id="desktop-viewport" class="desktop-viewport">
+          <div id="viewport-empty" class="viewport-empty">
+            <div class="empty-orb"></div>
+            <div class="empty-title">OpenSkydive is Ready</div>
+            <div class="empty-sub">
+              Speak or type above — your screen appears live as soon as your Mac connects.
+            </div>
+          </div>
+
+          <img id="viewport-image" class="viewport-image hidden" alt="Live desktop frame" />
+
+          <!-- Subtle floating Privacy Shield pill when active -->
+          <span id="privacy-shield-badge" class="shield-badge hidden">Privacy Shield Active</span>
+
+          <!-- Privacy Blackout Redaction Veil -->
+          <div id="privacy-veil" class="privacy-veil hidden">
+            <div class="privacy-veil-card">
+              <div class="privacy-icon">🛡</div>
+              <div class="privacy-title">Hidden for Privacy</div>
+              <div class="privacy-desc">
+                Sensitive apps stay completely private on your Mac.
+              </div>
+              <div id="privacy-bundles-list" class="privacy-bundles"></div>
+            </div>
+          </div>
+
+          <!-- Vector Overlay SVG Layer (Clicky glowing cursor + circles, boxes, arrows) -->
+          <svg
+            id="vector-overlay"
+            class="vector-overlay"
+            viewBox="0 0 1280 800"
+            preserveAspectRatio="none"
+          >
+            <defs id="vector-overlay-defs">
+              <filter id="clicky-glow" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="4" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+              <marker
+                id="skydive-arrowhead"
+                markerWidth="10"
+                markerHeight="7"
+                refX="8"
+                refY="3.5"
+                orient="auto"
+              >
+                <polygon points="0 0, 10 3.5, 0 7" fill="#38BDF8" />
+              </marker>
+            </defs>
+            <g id="ax-boxes-layer"></g>
+            <g id="annotations-svg-layer"></g>
+            <g id="cursor-flight-layer" class="cursor-flight hidden" filter="url(#clicky-glow)">
+              <circle id="cursor-ripple" cx="0" cy="0" r="20" class="cursor-ripple" />
+              <circle id="cursor-dot" cx="0" cy="0" r="5" class="cursor-core" />
+              <path
+                id="cursor-pointer"
+                d="M0,0 L0,19 L5.5,14 L10.5,22 L13.5,20 L8.5,12 L15.5,12 Z"
+                class="cursor-arrow"
+              />
+            </g>
+          </svg>
+
+          <!-- Interactive HTML Overlay Layer (clean frosted labels + checklists) -->
+          <div id="html-overlay" class="html-overlay"></div>
+
+          <!-- Consumer-Friendly Apple Glass Approval Modal -->
+          <aside
+            id="confirmation-toast"
+            class="confirmation-toast hidden"
+            role="alertdialog"
+            aria-live="assertive"
+            aria-label="Action approval"
+          >
+            <div class="toast-header">
+              <div class="toast-badges">
+                <span id="confirm-risk-badge" class="risk-badge risk-high">Confirm</span>
+                <span id="confirm-category-badge" class="cat-badge">Safety Check</span>
+              </div>
+              <span id="confirm-fp-badge" class="fp-badge" title="Target-bound SHA-256 fingerprint">fp: —</span>
+            </div>
+
+            <div id="confirm-action-title" class="toast-title">Allow this action?</div>
+            <div id="confirm-reason" class="toast-reason"></div>
+
+            <div class="toast-target-grid">
+              <div>
+                <span class="target-label">App</span>
+                <code id="confirm-app">—</code>
+              </div>
+              <div>
+                <span class="target-label">Window</span>
+                <code id="confirm-window">—</code>
+              </div>
+            </div>
+
+            <div class="toast-actions">
+              <button type="button" id="confirm-deny-btn" class="toast-deny-btn">Cancel</button>
+              <button type="button" id="confirm-approve-btn" class="toast-approve-btn">Allow</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Whisper-quiet bottom window pill -->
+      <div class="subtle-status-caption">
+        <span id="active-app-pill" class="caption-app">OpenSkydive</span>
+        <span class="caption-dot">·</span>
+        <span id="active-title-label" class="caption-title">Ready</span>
+        <span id="active-url-label" class="caption-url"></span>
+        <span id="status-message-label" class="sr-only">Ready</span>
+        <span id="frame-meta-label" class="sr-only">Frame: —</span>
+      </div>
+    </main>
+
+    <!-- Collapsible Slide-Over Settings & Diagnostics Sheet (CLOSED by default) -->
+    <aside id="inspector-drawer" class="inspector-drawer" aria-label="Settings and Inspector">
+      <div class="drawer-header">
+        <div class="drawer-title-group">
+          <strong>Settings &amp; Inspector</strong>
+          <span id="active-tier-badge" class="tier-badge tier-idle">Ready</span>
+        </div>
+        <div class="drawer-header-actions">
+          <button type="button" id="open-providers-btn" class="mini-btn">Accounts</button>
+          <button type="button" id="inspector-close-btn" class="drawer-close-btn" aria-label="Close">×</button>
+        </div>
+      </div>
+
+      <!-- Quick Controls Bar inside Drawer -->
+      <div class="drawer-quick-row">
+        <label class="quick-control">
+          <span>Pointer Speed</span>
+          <select id="cursor-speed-select" class="pill-select" aria-label="Cursor speed">
+            <option value="deliberate">Gentle</option>
+            <option value="balanced">Balanced</option>
+            <option value="fast" selected>Fast</option>
+            <option value="instant">Instant</option>
+          </select>
+        </label>
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggle-ax-boxes" />
+          <span>Elements (<span id="ax-node-count">0</span>)</span>
+        </label>
+        <button type="button" id="clear-overlays-btn" class="mini-btn">Clear Drawings</button>
+      </div>
+
+      <!-- Live Stream & Voice Diagnostics Strip (neatly inside Inspector) -->
+      <section id="stream-telemetry-strip" class="telemetry-strip" aria-label="Live stream and voice status">
+        <div class="strip-group">
+          <div class="strip-metric">
+            <span class="strip-label">FPS</span>
+            <strong id="stream-fps-value" class="strip-val">0.0</strong>
+          </div>
+          <div class="strip-metric">
+            <span class="strip-label">Diff</span>
+            <strong id="stream-diff-value" class="strip-val">0.0%</strong>
+          </div>
+          <span id="ui-settled-badge" class="strip-badge settled-true">
+            <span id="ui-settled-led" class="led-dot led-green"></span>
+            <span id="ui-settled-label">UI Settled</span>
+          </span>
+        </div>
+
+        <div class="strip-group">
+          <button
+            type="button"
+            id="voice-mode-toggle-btn"
+            class="strip-toggle-btn"
+            data-mode="push_to_talk"
+          >
+            <span id="voice-mode-led" class="led-dot led-blue"></span>
+            <span id="voice-mode-label">Push-to-Talk</span>
+          </button>
+
+          <div class="strip-metric">
+            <span class="strip-label">Barge-In</span>
+            <strong id="barge-in-count" class="strip-val">0</strong>
+          </div>
+          <div class="strip-metric">
+            <span class="strip-label">Ignored</span>
+            <strong id="ignored-ambient-count" class="strip-val">0</strong>
+          </div>
+
+          <span id="claude-cli-badge" class="strip-badge claude-checking">
+            <span id="claude-cli-led" class="led-dot led-muted"></span>
+            <span id="claude-cli-label">Claude CLI: Checking</span>
+          </span>
+        </div>
+      </section>
+
+      <div class="rail-tabs">
+        <button type="button" class="rail-tab active" data-tab="waterfall">Activity</button>
+        <button type="button" class="rail-tab" data-tab="local-macros">Local &amp; Macros</button>
+        <button type="button" class="rail-tab" data-tab="providers">Accounts</button>
+      </div>
+
+      <!-- Tab 1: Activity & Voice Simulator -->
+      <div id="panel-waterfall" class="rail-panel active">
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label">Steps</div>
+            <div id="kpi-steps" class="kpi-value">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Avg Latency</div>
+            <div id="kpi-latency" class="kpi-value">0 ms</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Est. Cost</div>
+            <div id="kpi-cost" class="kpi-value">$0.0000</div>
+          </div>
+        </div>
+
+        <div class="waterfall-table-wrap">
+          <table class="telemetry-table">
+            <thead>
+              <tr>
+                <th>Tier</th>
+                <th>Provider / Model</th>
+                <th>Latency</th>
+                <th>Cost</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="telemetry-body">
+              <tr class="empty-row">
+                <td colspan="5">No actions recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="voice-test-bar" class="voice-test-bar">
+          <div class="voice-test-head">
+            <strong>Voice Simulator</strong>
+            <span id="voice-sim-status" class="mini-tag">Live</span>
+          </div>
+          <div class="voice-test-input-row">
+            <input
+              type="text"
+              id="voice-sim-input"
+              placeholder="Test spoken phrase or interruption…"
+              aria-label="Simulate voice transcript"
+            />
+            <button type="button" id="voice-sim-final-btn" class="mini-btn voice-btn-primary">Speak</button>
+          </div>
+          <div class="voice-test-actions">
+            <button type="button" id="voice-sim-partial-btn" class="mini-btn">Partial Prep</button>
+            <button type="button" id="voice-sim-ambient-btn" class="mini-btn">Ambient</button>
+            <button type="button" id="voice-sim-bargein-btn" class="mini-btn voice-btn-bargein">Barge-In</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Private Local Mode & Saved Shortcuts (Macros) -->
+      <div id="panel-local-macros" class="rail-panel">
+        <section id="local-mlx-card" class="provider-card">
+          <div class="provider-card-head">
+            <strong>Private On-Mac Models</strong>
+            <span id="local-sidecar-badge" class="mini-tag">Offline</span>
+          </div>
+
+          <div class="local-meta-grid">
+            <div class="local-meta-item">
+              <span class="local-meta-label">Engine</span>
+              <code id="local-backend-value" class="local-meta-value">—</code>
+            </div>
+            <div class="local-meta-item">
+              <span class="local-meta-label">Memory</span>
+              <span id="local-memory-badge" class="mini-tag tag-green">Normal</span>
+            </div>
+          </div>
+
+          <div class="local-models-block">
+            <span class="local-meta-label">Loaded Models</span>
+            <div id="local-loaded-models" class="chip-list">
+              <span class="model-chip model-chip-empty">No models loaded</span>
+            </div>
+          </div>
+
+          <div class="mem-sim-row">
+            <span class="local-meta-label">Memory Test</span>
+            <div class="mem-sim-actions">
+              <button type="button" id="mem-pressure-normal-btn" class="mini-btn mem-btn-normal">Normal</button>
+              <button type="button" id="mem-pressure-critical-btn" class="mini-btn mem-btn-critical">Critical</button>
+            </div>
+          </div>
+
+          <div class="kpi-strip local-kpi-strip">
+            <div class="kpi-card">
+              <div class="kpi-label">Local Runs</div>
+              <div id="local-hits-count" class="kpi-value">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Cloud Escalations</div>
+              <div id="local-escalations-count" class="kpi-value">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Macro Runs</div>
+              <div id="local-macro-hits-count" class="kpi-value">0</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="compiled-macros-card" class="provider-card macros-card">
+          <div class="provider-card-head">
+            <strong>Saved Macros</strong>
+            <button type="button" id="compile-last-run-btn" class="mini-btn macro-compile-btn">
+              Save Last Task
+            </button>
+          </div>
+          <div id="macro-action-status" class="macro-action-status hidden"></div>
+          <div id="macros-list" class="macros-list">
+            <div class="macros-empty">Run any multi-step task twice to save an instant zero-cost macro.</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Tab 3: Accounts & Provider Settings -->
+      <div id="provider-drawer" class="rail-panel">
+        <form id="provider-config-form" class="provider-form">
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>ChatGPT Plus / Pro</strong>
+              <span id="siwc-status-badge" class="mini-tag">Disconnected</span>
+            </div>
+            <button type="button" id="siwc-connect-btn" class="siwc-btn">Sign in with ChatGPT</button>
+            <div id="siwc-auth-output" class="siwc-auth-output hidden"></div>
+          </div>
+
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>OpenCode Go</strong>
+              <div class="badge-group">
+                <span id="badge-opencode" class="mini-tag">Not connected</span>
+                <span class="mini-tag tag-blue">$10/mo</span>
+              </div>
+            </div>
+            <label class="field-label">
+              API Key
+              <input type="password" id="cfg-opencode-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+            <div class="quota-block">
+              <div class="quota-row">
+                <div class="quota-meta"><span>5-Hour Window</span><span id="quota-5h-label">—</span></div>
+                <div class="quota-track"><div id="quota-5h-bar" class="quota-fill" style="width:0%"></div></div>
+              </div>
+              <div class="quota-row">
+                <div class="quota-meta"><span>Weekly</span><span id="quota-weekly-label">—</span></div>
+                <div class="quota-track"><div id="quota-weekly-bar" class="quota-fill" style="width:0%"></div></div>
+              </div>
+              <div class="quota-row">
+                <div class="quota-meta"><span>Monthly</span><span id="quota-monthly-label">—</span></div>
+                <div class="quota-track"><div id="quota-monthly-bar" class="quota-fill" style="width:0%"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>Anthropic Claude</strong>
+              <span id="badge-anthropic" class="mini-tag">Not connected</span>
+            </div>
+            <label class="field-label">
+              Claude Console API Key
+              <input type="password" id="cfg-anthropic-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>DeepSeek &amp; Fireworks</strong>
+              <div class="badge-group">
+                <span id="badge-deepseek" class="mini-tag">DS: Off</span>
+                <span id="badge-fireworks" class="mini-tag">FW: Off</span>
+              </div>
+            </div>
+            <label class="field-label">
+              DeepSeek API Key
+              <input type="password" id="cfg-deepseek-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+            <label class="field-label">
+              Fireworks API Key
+              <input type="password" id="cfg-fireworks-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>Gemini, OpenAI &amp; TypeSafe</strong>
+              <div class="badge-group">
+                <span id="badge-gemini" class="mini-tag">Gemini: Off</span>
+                <span id="badge-openai" class="mini-tag">OpenAI: Off</span>
+                <span id="badge-typesafe" class="mini-tag">Jev: Off</span>
+              </div>
+            </div>
+            <label class="field-label">
+              Gemini API Key
+              <input type="password" id="cfg-gemini-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+            <label class="field-label">
+              OpenAI API Key
+              <input type="password" id="cfg-openai-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+            <label class="field-label">
+              TypeSafe Jev Key
+              <input type="password" id="cfg-typesafe-key" placeholder="Paste key…" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>Routing &amp; Private Mac Sidecar</strong>
+              <div class="badge-group">
+                <span id="badge-local-mlx" class="mini-tag">Offline</span>
+                <label class="inline-switch">
+                  <input type="checkbox" id="cfg-local-mlx-enabled" />
+                  <span>Local</span>
+                </label>
+              </div>
+            </div>
+            <label class="field-label">
+              Local MLX URL
+              <input type="url" id="cfg-local-mlx-url" placeholder="http://127.0.0.1:4791" />
+            </label>
+            <label class="field-label">
+              Fast Reflex Model
+              <select id="cfg-decision-provider">
+                <option value="auto">Auto</option>
+                <option value="opencode">OpenCode Go</option>
+                <option value="typesafe">TypeSafe Jev</option>
+                <option value="openai">OpenAI Decision</option>
+                <option value="gemini">Gemini Decision</option>
+                <option value="local-mlx">Local MLX</option>
+                <option value="local-heuristic">Local Heuristic</option>
+              </select>
+            </label>
+            <label class="field-label">
+              Planner Model
+              <select id="cfg-planner-provider">
+                <option value="auto">Auto</option>
+                <option value="opencode">OpenCode Go</option>
+                <option value="deepseek">DeepSeek Direct</option>
+                <option value="fireworks">Fireworks</option>
+                <option value="anthropic">Claude CUA</option>
+                <option value="openai-siwc">OpenAI SIWC</option>
+                <option value="gemini">Gemini CUA</option>
+                <option value="local-planner">Local Planner</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="provider-card">
+            <div class="provider-card-head">
+              <strong>Privacy Shield Apps</strong>
+              <span class="mini-tag tag-green">Protected</span>
+            </div>
+            <div id="privacy-chips" class="chip-list"></div>
+            <div class="chip-add-row">
+              <input type="text" id="privacy-add-input" placeholder="com.example.bankapp" aria-label="Add private app" />
+              <button type="button" id="privacy-add-btn" class="mini-btn">Add</button>
+            </div>
+          </div>
+
+          <div class="form-footer">
+            <button type="submit" id="save-config-btn" class="save-config-btn">Save Settings</button>
+            <span id="config-save-status" class="save-status"></span>
+          </div>
+        </form>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,130 @@
+{
+  "milestone": "M1",
+  "startedAt": "2026-12-16T01:36:17.633Z",
+  "completedAt": "2026-12-16T01:36:25.264Z",
+  "daemonMode": "in-process",
+  "daemonUrl": "http://127.0.0.1:4789",
+  "totalScenarios": 6,
+  "passedCount": 6,
+  "failedCount": 0,
+  "allPassed": true,
+  "scenarios": [
+    {
+      "id": "scenario_1_safe_click",
+      "name": "Tier 0 / System 1 Safe Click (/tasks)",
+      "passed": true,
+      "durationMs": 1320,
+      "screenshotPath": "/tmp/openskydive-dogfood/01-tasks-safe-click.png",
+      "details": {
+        "turnStatus": "completed",
+        "stepsExecuted": 4,
+        "taskFoundInDom": true,
+        "taskTitles": [
+          "Verify AX bounding box alignment",
+          "Review privacy blackout filters",
+          "Ship OpenSkydive M1"
+        ],
+        "axNodesCaptured": 11
+      }
+    },
+    {
+      "id": "scenario_2_mail_safety_gate",
+      "name": "Multi-Step Email Compose + Safety Gate Pause (/mail)",
+      "passed": true,
+      "durationMs": 2307,
+      "screenshotPath": "/tmp/openskydive-dogfood/02b-mail-sent-confirmed.png",
+      "details": {
+        "confirmationId": "43f6b6d1-32eb-4ebc-a130-9c6e05703c5d",
+        "safetyCategory": "external_comm",
+        "safetyRisk": "high",
+        "targetFingerprintPrefix": "91949cfecbf2",
+        "preApprovalDom": {
+          "to": "alice@example.com",
+          "subject": "Skydive Demo",
+          "body": "Ready to test",
+          "sentCount": 0
+        },
+        "postApprovalDom": {
+          "sentCount": 1,
+          "sentSubjects": [
+            "Skydive Demo"
+          ],
+          "sentRecipients": [
+            "alice@example.com"
+          ]
+        },
+        "turnStatus": "completed"
+      }
+    },
+    {
+      "id": "scenario_3_focus_drift_rejection",
+      "name": "Focus-Drift Confirmation Rejection Test",
+      "passed": true,
+      "durationMs": 1219,
+      "screenshotPath": "/tmp/openskydive-dogfood/03-focus-drift-rejected.png",
+      "details": {
+        "expectedWindowTitle": "Skydive Mail — Inbox",
+        "driftedWindowTitle": "Skydive Tasks — Board",
+        "draftsBefore": 2,
+        "draftsAfter": 2,
+        "domDraftsCount": 2,
+        "turnStatus": "aborted",
+        "rejectionSummary": "Confirmation rejected: Active window changed from \"Skydive Mail — Inbox\" to \"Skydive Tasks — Board\""
+      }
+    },
+    {
+      "id": "scenario_4_privacy_blackout",
+      "name": "Privacy Blackout Test (/vault — 1Password)",
+      "passed": true,
+      "durationMs": 438,
+      "screenshotPath": "/tmp/openskydive-dogfood/04-privacy-blackout.png",
+      "details": {
+        "windowTitle": "1Password — Vault",
+        "rawAxNodesBeforeDaemon": 6,
+        "redactedBundles": [
+          "com.agilebits.onepassword7"
+        ],
+        "imageStrippedByDaemon": true,
+        "axNodesStrippedByDaemon": true,
+        "turnSummary": "Privacy blackout active for com.agilebits.onepassword7; screen content redacted and autonomous actions halted."
+      }
+    },
+    {
+      "id": "scenario_5_human_takeover",
+      "name": "Instant Human Takeover Abort Test (<20ms)",
+      "passed": true,
+      "durationMs": 787,
+      "screenshotPath": "/tmp/openskydive-dogfood/05-human-takeover-abort.png",
+      "details": {
+        "abortLatencyMs": 0.79,
+        "clicksBefore": 6,
+        "clicksAtAbort": 6,
+        "clicksAfterWait": 6,
+        "canvasHits": 0,
+        "turnStatus": "aborted"
+      }
+    },
+    {
+      "id": "scenario_6_web_console_live",
+      "name": "Web Console Live Check (http://127.0.0.1:4789)",
+      "passed": true,
+      "durationMs": 1507,
+      "screenshotPath": "/tmp/openskydive-dogfood/06-web-console-live.png",
+      "details": {
+        "title": "OpenSkydive — Live Control Console",
+        "hasCommandPill": true,
+        "hasViewport": true,
+        "hasOverlaySvg": true,
+        "hasTelemetryTable": true,
+        "telemetryRows": 18,
+        "wsConnected": true,
+        "hasProviderDrawer": true,
+        "viewportImageVisible": true,
+        "viewportImageNaturalWidth": 1231,
+        "getConfigStatus": 200,
+        "postConfigStatus": 200,
+        "getUsageStatus": 200
+      }
+    }
+  ]
+}

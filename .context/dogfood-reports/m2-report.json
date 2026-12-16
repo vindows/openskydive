@@ -1,0 +1,119 @@
+{
+  "milestone": "M2",
+  "startedAt": "2026-12-16T01:36:26.691Z",
+  "completedAt": "2026-12-16T01:36:34.843Z",
+  "daemonMode": "in-process",
+  "daemonUrl": "http://127.0.0.1:4789",
+  "totalScenarios": 5,
+  "passedCount": 5,
+  "failedCount": 0,
+  "allPassed": true,
+  "scenarios": [
+    {
+      "id": "m2_scenario_1_continuous_frame_diff_settle",
+      "name": "Continuous Frame-Diff & Auto-Settle (5 FPS)",
+      "passed": true,
+      "durationMs": 1948,
+      "screenshotPath": "/tmp/openskydive-dogfood/m2-01-continuous-frame-diff.png",
+      "details": {
+        "totalFramesIngestedBefore": 0,
+        "totalFramesIngestedAfter": 8,
+        "estimatedFps": 5.03,
+        "maxObservedChangedTileRatio": 1,
+        "finalChangedTileRatio": 0,
+        "sawUnsettled": true,
+        "finalSettled": true
+      }
+    },
+    {
+      "id": "m2_scenario_2_hands_free_ambient_vs_directed",
+      "name": "Hands-Free Ambient Rejection vs. Directed Voice Command",
+      "passed": true,
+      "durationMs": 1395,
+      "screenshotPath": "/tmp/openskydive-dogfood/m2-02-hands-free-voice.png",
+      "details": {
+        "voiceMode": "hands_free",
+        "ignoredAmbientBefore": 0,
+        "ignoredAmbientAfter": 1,
+        "zeroDomMutationOnAmbient": true,
+        "turnStatus": "completed",
+        "directedTaskAdded": true,
+        "taskTitles": [
+          "Verify AX bounding box alignment",
+          "Review privacy blackout filters",
+          "Hands-free voice works"
+        ]
+      }
+    },
+    {
+      "id": "m2_scenario_3_live_barge_in_steering",
+      "name": "Live Mid-Flight Barge-In Steering",
+      "passed": true,
+      "durationMs": 2124,
+      "screenshotPath": "/tmp/openskydive-dogfood/m2-03-barge-in-steering.png",
+      "details": {
+        "turn1Id": 2,
+        "turn1Status": "aborted",
+        "turn2Id": 3,
+        "turn2Status": "completed",
+        "bargeInBefore": 0,
+        "bargeInAfter": 1,
+        "finalUrl": "http://127.0.0.1:39749/tasks",
+        "navigatedToTasks": true,
+        "pivotedTaskFound": true,
+        "taskTitles": [
+          "Verify AX bounding box alignment",
+          "Review privacy blackout filters",
+          "Hands-free voice works",
+          "Pivoted live"
+        ]
+      }
+    },
+    {
+      "id": "m2_scenario_4_vector_annotations_and_checklist",
+      "name": "Vector Annotation Canvas & Progressive Checklist",
+      "passed": true,
+      "durationMs": 2140,
+      "screenshotPath": "/tmp/openskydive-dogfood/m2-web-console-overlays.png",
+      "details": {
+        "wsConnected": true,
+        "viewportVisible": true,
+        "viewportNaturalWidth": 1231,
+        "hasTelemetryStrip": true,
+        "hasVoiceTestBar": true,
+        "telemetryFps": 4.7,
+        "telemetryDiffText": "0.0%",
+        "telemetryUiSettledLabel": "UI Settled",
+        "telemetryVoiceModeLabel": "Hands-Free",
+        "telemetryBargeInCount": 1,
+        "telemetryIgnoredAmbientCount": 1,
+        "circleCount": 1,
+        "pulseRingCount": 1,
+        "arrowCount": 1,
+        "labelCount": 1,
+        "checklistCount": 1,
+        "checklistItemCount": 3,
+        "checklistProgressText": "2/3",
+        "checklistCloseBtnCount": 1,
+        "afterChecklistDismiss": 0,
+        "remainingDomOverlays": 0,
+        "remainingRestOverlays": 0
+      }
+    },
+    {
+      "id": "m2_scenario_5_speculative_prep_and_claude_cli",
+      "name": "Speculative Partial-Voice Prep & Claude CLI Worker Status",
+      "passed": true,
+      "durationMs": 504,
+      "screenshotPath": "/tmp/openskydive-dogfood/m2-05-voice-prep-and-worker.png",
+      "details": {
+        "speculativePrepBefore": 0,
+        "speculativePrepAfter": 1,
+        "claudeCliHttpStatus": 200,
+        "claudeCliOk": true,
+        "claudeCliAvailable": false,
+        "claudeCliComplianceNote": "Invokes only the unmodified official `claude` CLI binary found on PATH, never reads ~/.claude/.credentials.json, and strips ANTHROPIC_API_KEY from child env in subscription mode."
+      }
+    }
+  ]
+}

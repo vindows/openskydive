@@ -1,0 +1,336 @@
+import type { AXNode, AgentAction, CursorSpeed, ScreenSnapshot } from "@openskydive/protocol";
+
+export interface Tier0Match {
+  actions: AgentAction[];
+  confidence: number;
+  latencyMs: number;
+  rule: "focus_app" | "open_url" | "hotkey" | "ax_click";
+  matchedNode?: AXNode;
+}
+
+const KNOWN_APPS: Record<string, { appName: string; bundleId: string }> = {
+  safari: { appName: "Safari", bundleId: "com.apple.Safari" },
+  chrome: { appName: "Google Chrome", bundleId: "com.google.Chrome" },
+  "google chrome": { appName: "Google Chrome", bundleId: "com.google.Chrome" },
+  firefox: { appName: "Firefox", bundleId: "org.mozilla.firefox" },
+  finder: { appName: "Finder", bundleId: "com.apple.finder" },
+  mail: { appName: "Mail", bundleId: "com.apple.mail" },
+  notes: { appName: "Notes", bundleId: "com.apple.Notes" },
+  terminal: { appName: "Terminal", bundleId: "com.apple.Terminal" },
+  iterm: { appName: "iTerm2", bundleId: "com.googlecode.iterm2" },
+  slack: { appName: "Slack", bundleId: "com.tinyspeck.slackmacgap" },
+  messages: { appName: "Messages", bundleId: "com.apple.MobileSMS" },
+  calendar: { appName: "Calendar", bundleId: "com.apple.iCal" },
+  reminders: { appName: "Reminders", bundleId: "com.apple.reminders" },
+  vscode: { appName: "Visual Studio Code", bundleId: "com.microsoft.VSCode" },
+  "vs code": { appName: "Visual Studio Code", bundleId: "com.microsoft.VSCode" },
+  cursor: { appName: "Cursor", bundleId: "com.todesktop.230313mzl4w4u92" },
+  settings: { appName: "System Settings", bundleId: "com.apple.systempreferences" },
+  "system settings": { appName: "System Settings", bundleId: "com.apple.systempreferences" },
+  spotify: { appName: "Spotify", bundleId: "com.spotify.client" },
+};
+
+const MULTI_STEP_OR_PLANNING_REGEX =
+  /(?:^|[\s"'])\/canvas\b|\b(and\s+then|then\s+|multi-?step|canvas\s+shapes?|compose\s+(?:an?\s+)?(?:email|mail|message|reply)|draft\s+(?:an?\s+)?(?:email|mail|message|reply|note|post)|write\s+an?\s+(?:email|message|reply)|subject\b|body\b|add\s+(?:a\s+)?(?:task|todo|item)|create\s+(?:a\s+)?(?:task|todo|event)|type\s+.+\s+(?:into|in)\s+|enter\s+.+\s+(?:into|in)\s+|fill\s+|search\s+for\s+|find\s+and\s+|what\s+is|why\s+is|how\s+do|summarize|explain)\b/i;
+
+const INTERACTIVE_ROLE_PATTERN =
+  /(button|link|checkbox|radio|menu|tab|textfield|textarea|textbox|input|combobox|search|switch|toggle|listitem|cell|row)/i;
+
+function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+
+  return prev[b.length];
+}
+
+export function scoreAxLabelMatch(query: string, candidate: string): number {
+  const q = normalizeText(query);
+  const c = normalizeText(candidate);
+  if (!q || !c) return 0;
+  if (q === c) return 1.0;
+
+  if (c.startsWith(q) || q.startsWith(c)) {
+    const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
+    return 0.85 + 0.12 * ratio;
+  }
+
+  if (c.includes(q) || q.includes(c)) {
+    const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
+    return 0.76 + 0.16 * ratio;
+  }
+
+  const qTokens = new Set(q.split(" "));
+  const cTokens = new Set(c.split(" "));
+  let intersection = 0;
+  for (const t of qTokens) {
+    if (cTokens.has(t)) intersection++;
+  }
+  const union = new Set([...qTokens, ...cTokens]).size;
+  const jaccard = union > 0 ? intersection / union : 0;
+
+  const maxLen = Math.max(q.length, c.length);
+  const editSim = maxLen > 0 ? 1 - levenshtein(q, c) / maxLen : 0;
+
+  return Math.max(jaccard * 0.9, editSim * 0.88);
+}
+
+function matchHotkey(
+  normalizedInstruction: string,
+  platform: NodeJS.Platform,
+): AgentAction | null {
+  const mod = platform === "darwin" ? "Meta" : "Control";
+  const table: Array<{ patterns: string[]; keys: string[] }> = [
+    { patterns: ["copy", "copy selection", "copy text"], keys: [mod, "c"] },
+    { patterns: ["paste", "paste text", "paste clipboard"], keys: [mod, "v"] },
+    { patterns: ["cut", "cut selection"], keys: [mod, "x"] },
+    { patterns: ["undo"], keys: [mod, "z"] },
+    { patterns: ["redo"], keys: [mod, "Shift", "z"] },
+    { patterns: ["select all"], keys: [mod, "a"] },
+    { patterns: ["save", "save file", "save document"], keys: [mod, "s"] },
+    { patterns: ["new tab", "open new tab"], keys: [mod, "t"] },
+    { patterns: ["close tab"], keys: [mod, "w"] },
+    { patterns: ["reopen tab", "reopen closed tab"], keys: [mod, "Shift", "t"] },
+    { patterns: ["refresh", "reload", "reload page", "refresh page"], keys: [mod, "r"] },
+    { patterns: ["find", "open find", "find in page"], keys: [mod, "f"] },
+    { patterns: ["print", "print page"], keys: [mod, "p"] },
+    { patterns: ["minimize", "minimize window"], keys: [mod, "m"] },
+    { patterns: ["hide", "hide app", "hide window"], keys: [mod, "h"] },
+    { patterns: ["quit", "quit app"], keys: [mod, "q"] },
+    { patterns: ["spotlight", "open spotlight"], keys: ["Meta", "Space"] },
+    { patterns: ["press enter", "hit enter", "enter", "press return"], keys: ["Enter"] },
+    { patterns: ["press escape", "hit escape", "escape", "esc"], keys: ["Escape"] },
+    { patterns: ["press tab", "next field"], keys: ["Tab"] },
+    { patterns: ["previous field"], keys: ["Shift", "Tab"] },
+  ];
+
+  for (const entry of table) {
+    if (entry.patterns.includes(normalizedInstruction)) {
+      return { type: "hotkey", keys: entry.keys };
+    }
+  }
+  return null;
+}
+
+function matchOpenUrl(instruction: string): string | null {
+  const urlMatch = instruction.match(
+    /^(?:open|go\s+to|navigate\s+to|visit|browse\s+to|load)\s+(?:url\s+)?([^\s]+)$/i,
+  );
+  if (!urlMatch) return null;
+
+  const raw = urlMatch[1].replace(/[.,;!]+$/, "");
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      return new URL(raw).toString();
+    } catch {
+      return null;
+    }
+  }
+
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(raw)) {
+    try {
+      return new URL(`https://${raw}`).toString();
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function matchFocusApp(instruction: string, snapshot: ScreenSnapshot): AgentAction | null {
+  const explicitMatch = instruction.match(
+    /^(?:switch\s+to|focus|activate|bring\s+up|go\s+to\s+app)\s+(.+?)$/i,
+  );
+  if (explicitMatch) {
+    const rawName = explicitMatch[1].trim().replace(/[.!?]+$/, "");
+    const known = KNOWN_APPS[rawName.toLowerCase()];
+    if (known) {
+      return { type: "focus_app", appName: known.appName, bundleId: known.bundleId };
+    }
+    if (rawName.length > 0 && rawName.split(/\s+/).length <= 3) {
+      return { type: "focus_app", appName: rawName };
+    }
+  }
+
+  const openMatch = instruction.match(/^(?:open|launch)\s+(.+?)$/i);
+  if (openMatch) {
+    const rawName = openMatch[1].trim().replace(/[.!?]+$/, "");
+    const known = KNOWN_APPS[rawName.toLowerCase()];
+    if (known) {
+      // Only treat as focus_app if there isn't an exact AX button with the same name
+      const exactAx = snapshot.axNodes.find(
+        (n) => normalizeText(n.title) === normalizeText(rawName) && n.enabled,
+      );
+      if (!exactAx) {
+        return { type: "focus_app", appName: known.appName, bundleId: known.bundleId };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function matchBestAxNode(
+  targetPhrase: string,
+  nodes: AXNode[],
+): { node: AXNode; score: number } | null {
+  const enabledNodes = nodes.filter((n) => n.enabled);
+  if (enabledNodes.length === 0) return null;
+
+  const scored: Array<{ node: AXNode; score: number }> = [];
+
+  for (const node of enabledNodes) {
+    const candidates = [node.title, node.description ?? "", node.value ?? ""].filter(
+      (s) => s.trim().length > 0,
+    );
+    let best = 0;
+    for (const candidate of candidates) {
+      const s = scoreAxLabelMatch(targetPhrase, candidate);
+      if (s > best) best = s;
+    }
+
+    if (best > 0 && INTERACTIVE_ROLE_PATTERN.test(node.role)) {
+      best = Math.min(1, best + 0.04);
+    }
+
+    if (best >= 0.72) {
+      scored.push({ node, score: best });
+    }
+  }
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => b.score - a.score);
+
+  // If two distinct nodes tie very closely and neither is an exact match, defer to Tier 1/2
+  if (
+    scored.length > 1 &&
+    scored[0].score < 0.98 &&
+    scored[0].score - scored[1].score < 0.05
+  ) {
+    return null;
+  }
+
+  return scored[0];
+}
+
+export interface Tier0Options {
+  platform?: NodeJS.Platform;
+  cursorSpeed?: CursorSpeed;
+}
+
+export function matchTier0(
+  instruction: string,
+  snapshot: ScreenSnapshot,
+  options: Tier0Options = {},
+): Tier0Match | null {
+  const start = performance.now();
+  const trimmed = instruction.trim();
+  if (!trimmed) return null;
+
+  // Defer multi-step, compound, or open-ended requests to Tier 1 / Tier 2
+  if (MULTI_STEP_OR_PLANNING_REGEX.test(trimmed)) {
+    return null;
+  }
+  if (/\band\b/i.test(trimmed) && trimmed.split(/\s+/).length > 4) {
+    return null;
+  }
+
+  const normalized = normalizeText(trimmed);
+  const platform = options.platform ?? process.platform;
+
+  // 1. Open URL
+  const url = matchOpenUrl(trimmed);
+  if (url) {
+    return {
+      actions: [{ type: "open_url", url }],
+      confidence: 0.98,
+      latencyMs: Math.max(0.01, performance.now() - start),
+      rule: "open_url",
+    };
+  }
+
+  // 2. Focus App
+  const focusAction = matchFocusApp(trimmed, snapshot);
+  if (focusAction) {
+    return {
+      actions: [focusAction],
+      confidence: 0.95,
+      latencyMs: Math.max(0.01, performance.now() - start),
+      rule: "focus_app",
+    };
+  }
+
+  // 3. Hotkeys (only if not explicitly asking to click a button named e.g. "Save")
+  if (!/^(?:click|tap|press\s+the|select|check|uncheck|toggle)\s+/i.test(trimmed)) {
+    const hotkeyAction = matchHotkey(normalized, platform);
+    if (hotkeyAction) {
+      return {
+        actions: [hotkeyAction],
+        confidence: 0.96,
+        latencyMs: Math.max(0.01, performance.now() - start),
+        rule: "hotkey",
+      };
+    }
+  }
+
+  // 4. Direct AX node click/toggle/select
+  const clickMatch = trimmed.match(
+    /^(?:click|tap|press|select|check|uncheck|toggle|open|hit)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+(?:button|link|checkbox|tab|field|input|item|menu))?$/i,
+  );
+  const targetPhrase = clickMatch ? clickMatch[1].trim().replace(/^["']|["']$/g, "") : null;
+
+  if (targetPhrase && snapshot.axNodes.length > 0) {
+    const best = matchBestAxNode(targetPhrase, snapshot.axNodes);
+    if (best) {
+      const { node, score } = best;
+      const x = Math.round(node.bounds.x + node.bounds.width / 2);
+      const y = Math.round(node.bounds.y + node.bounds.height / 2);
+      const isDoubleClick = /^double\s+click/i.test(trimmed);
+
+      const action: AgentAction = {
+        type: "click",
+        x,
+        y,
+        button: "left",
+        clicks: isDoubleClick ? 2 : 1,
+        axNodeId: node.id,
+        label: node.title || targetPhrase,
+        speed: options.cursorSpeed ?? "fast",
+      };
+
+      return {
+        actions: [action],
+        confidence: Number(score.toFixed(3)),
+        latencyMs: Math.max(0.01, performance.now() - start),
+        rule: "ax_click",
+        matchedNode: node,
+      };
+    }
+  }
+
+  return null;
+}

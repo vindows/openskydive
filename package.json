@@ -1,0 +1,22 @@
+{
+  "name": "openskydive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "daemon:start": "pnpm --filter @openskydive/daemon start",
+    "dogfood:m1": "pnpm --filter @openskydive/desktop-harness dogfood:m1",
+    "dogfood:m2": "pnpm --filter @openskydive/desktop-harness dogfood:m2",
+    "dogfood:m3": "pnpm --filter @openskydive/desktop-harness dogfood:m3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

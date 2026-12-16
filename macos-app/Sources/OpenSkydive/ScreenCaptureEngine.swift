@@ -1,0 +1,363 @@
+import AppKit
+import CoreGraphics
+import CoreVideo
+import Foundation
+import ScreenCaptureKit
+
+public enum ScreenCaptureError: LocalizedError {
+    case noDisplaysAvailable
+    case screenRecordingPermissionDenied
+    case bitmapCreationFailed
+    case jpegEncodingFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .noDisplaysAvailable:
+            return "No active macOS displays were returned by ScreenCaptureKit."
+        case .screenRecordingPermissionDenied:
+            return "Screen Recording permission is required in System Settings -> Privacy & Security."
+        case .bitmapCreationFailed:
+            return "Failed to allocate 1:1 NSBitmapImageRep for Retina-safe image scaling."
+        case .jpegEncodingFailed:
+            return "Failed to encode JPEG screenshot representation."
+        }
+    }
+}
+
+public struct EncodedScreenshot: Sendable {
+    public let base64: String
+    public let mimeType: ImageMimeType
+    public let widthPx: Int
+    public let heightPx: Int
+}
+
+@MainActor
+public final class ScreenCaptureEngine {
+    public static let defaultMaxDimensionPx: Int = 1280
+    public static let defaultJpegQuality: CGFloat = 0.80
+
+    private let blackoutManager: PrivacyBlackoutManager
+    private let axCollector: AXTreeCollector
+    private let ocrCollector: VisionOCRCollector
+    private var previousLumaGrid: [UInt8]?
+
+    public init(
+        blackoutManager: PrivacyBlackoutManager,
+        axCollector: AXTreeCollector = AXTreeCollector(),
+        ocrCollector: VisionOCRCollector = VisionOCRCollector()
+    ) {
+        self.blackoutManager = blackoutManager
+        self.axCollector = axCollector
+        self.ocrCollector = ocrCollector
+    }
+
+    public static func hasScreenCapturePermission() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    @discardableResult
+    public static func requestScreenCapturePermission() -> Bool {
+        CGRequestScreenCaptureAccess()
+    }
+
+    /// Maps every active `NSScreen` to CoreGraphics top-left display coordinates and sorts the display
+    /// currently containing the mouse cursor first.
+    public func orderedDisplays() -> [(displayId: CGDirectDisplayID, info: DisplayInfo, screen: NSScreen)] {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return [] }
+
+        // AppKit primary screen has origin (0, 0) at bottom-left; its height anchors CoreGraphics Y inversion.
+        let primaryScreen = screens.first(where: { $0.frame.origin == .zero }) ?? screens[0]
+        let primaryHeight = Double(primaryScreen.frame.height)
+        let mouseLocationAppKit = NSEvent.mouseLocation
+
+        var results: [(displayId: CGDirectDisplayID, info: DisplayInfo, screen: NSScreen)] = []
+        results.reserveCapacity(screens.count)
+
+        for screen in screens {
+            guard let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                continue
+            }
+            let displayId = CGDirectDisplayID(screenNumber.uint32Value)
+            let appKitFrame = screen.frame
+
+            // Convert AppKit bottom-left frame to CoreGraphics top-left global coordinate space.
+            let cgX = Double(appKitFrame.origin.x)
+            let cgY = primaryHeight - Double(appKitFrame.origin.y + appKitFrame.height)
+            let cgRect = Rect(
+                x: cgX,
+                y: cgY,
+                width: Double(appKitFrame.width),
+                height: Double(appKitFrame.height)
+            )
+
+            let containsCursor = appKitFrame.contains(mouseLocationAppKit)
+            let info = DisplayInfo(
+                id: String(displayId),
+                widthPoints: Double(appKitFrame.width),
+                heightPoints: Double(appKitFrame.height),
+                scaleFactor: Double(screen.backingScaleFactor),
+                frame: cgRect,
+                isCursorScreen: containsCursor
+            )
+            results.append((displayId: displayId, info: info, screen: screen))
+        }
+
+        // Cursor-screen priority sorting: display under pointer comes first.
+        results.sort { lhs, rhs in
+            if lhs.info.isCursorScreen != rhs.info.isCursorScreen {
+                return lhs.info.isCursorScreen
+            }
+            return lhs.displayId < rhs.displayId
+        }
+
+        return results
+    }
+
+    /// Captures the cursor-priority display using `ScreenCaptureKit` (`SCScreenshotManager`), excluding own overlay
+    /// windows and privacy-blacklisted apps before encoding a Retina-safe 1:1 <=1280px JPEG (80% quality).
+    public func captureSnapshot(
+        includeImage: Bool = true,
+        includeOCRFallback: Bool = true,
+        maxDimensionPx: Int = ScreenCaptureEngine.defaultMaxDimensionPx
+    ) async throws -> ScreenSnapshot {
+        let content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        } catch {
+            if !Self.hasScreenCapturePermission() {
+                throw ScreenCaptureError.screenRecordingPermissionDenied
+            }
+            throw error
+        }
+
+        let ordered = orderedDisplays()
+        let selectedDisplay: SCDisplay
+        let displayInfo: DisplayInfo
+
+        if let preferred = ordered.first,
+           let matchedSC = content.displays.first(where: { $0.displayID == preferred.displayId })
+        {
+            selectedDisplay = matchedSC
+            displayInfo = preferred.info
+        } else if let fallbackSC = content.displays.first {
+            selectedDisplay = fallbackSC
+            let cgBounds = CGDisplayBounds(fallbackSC.displayID)
+            displayInfo = DisplayInfo(
+                id: String(fallbackSC.displayID),
+                widthPoints: Double(cgBounds.width),
+                heightPoints: Double(cgBounds.height),
+                scaleFactor: 1.0,
+                frame: Rect(
+                    x: Double(cgBounds.origin.x),
+                    y: Double(cgBounds.origin.y),
+                    width: Double(cgBounds.width),
+                    height: Double(cgBounds.height)
+                ),
+                isCursorScreen: true
+            )
+        } else {
+            throw ScreenCaptureError.noDisplaysAvailable
+        }
+
+        let (filter, redactedBundles) = blackoutManager.makeContentFilter(for: selectedDisplay, from: content)
+
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let activeBundleId = frontApp?.bundleIdentifier ?? ""
+        let activeAppName = frontApp?.localizedName ?? "Unknown"
+
+        let scWindowTitle = content.windows.first(where: { window in
+            window.owningApplication?.processID == frontApp?.processIdentifier
+                && window.isOnScreen
+                && !(window.title?.isEmpty ?? true)
+        })?.title
+
+        // Collect AX tree only if frontmost app is not itself privacy-blacklisted.
+        let isFrontBlacklisted = blackoutManager.isWindowBlacklisted(
+            bundleId: activeBundleId,
+            windowTitle: scWindowTitle
+        )
+
+        let axContext: AXWindowContext
+        if let pid = frontApp?.processIdentifier, !isFrontBlacklisted {
+            axContext = axCollector.collect(
+                pid: pid,
+                bundleId: activeBundleId,
+                displayBounds: displayInfo.frame
+            )
+        } else {
+            axContext = AXWindowContext(nodes: [], windowTitle: nil, documentUrl: nil, elapsedMs: 0)
+        }
+
+        let resolvedWindowTitle = isFrontBlacklisted
+            ? "[Redacted]"
+            : (axContext.windowTitle ?? scWindowTitle ?? "")
+
+        var encoded: EncodedScreenshot?
+        var changedTileRatio: Double?
+        var mergedNodes = axContext.nodes
+
+        if includeImage {
+            let config = SCStreamConfiguration()
+            let scale = max(displayInfo.scaleFactor, 1.0)
+            let nativeWidth = Int((displayInfo.widthPoints * scale).rounded())
+            let nativeHeight = Int((displayInfo.heightPoints * scale).rounded())
+            let (captureW, captureH) = Self.scaledDimensions(
+                width: max(nativeWidth, 1),
+                height: max(nativeHeight, 1),
+                maxDimension: maxDimensionPx
+            )
+
+            config.width = captureW
+            config.height = captureH
+            config.scalesToFit = true
+            config.showsCursor = false
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+
+            let cgImage = try await SCScreenshotManager.captureImage(
+                contentFilter: filter,
+                configuration: config
+            )
+
+            changedTileRatio = computeChangedTileRatio(for: cgImage)
+            encoded = try Self.encodeRetinaSafeJPEG(
+                cgImage: cgImage,
+                maxDimensionPx: maxDimensionPx,
+                quality: Self.defaultJpegQuality
+            )
+
+            // Supplement sparse AX trees (canvas apps, games, unlabelled toolbars) with fast Apple Vision OCR.
+            if includeOCRFallback && mergedNodes.count < 8 && !isFrontBlacklisted {
+                let ocrNodes = await ocrCollector.recognizeText(in: cgImage, display: displayInfo)
+                mergedNodes.append(contentsOf: ocrNodes)
+            }
+        }
+
+        let settled = (changedTileRatio ?? 0.0) < 0.02
+
+        return ScreenSnapshot(
+            frameId: UUID().uuidString,
+            timestampMs: Double(Int64(Date().timeIntervalSince1970 * 1000)),
+            display: displayInfo,
+            activeAppBundleId: activeBundleId,
+            activeAppName: activeAppName,
+            activeWindowTitle: resolvedWindowTitle,
+            activeUrl: isFrontBlacklisted ? nil : axContext.documentUrl,
+            imageBase64: encoded?.base64,
+            imageMimeType: encoded?.mimeType ?? .jpeg,
+            imageWidthPx: encoded?.widthPx,
+            imageHeightPx: encoded?.heightPx,
+            redactedBundles: redactedBundles,
+            axNodes: mergedNodes,
+            changedTileRatio: changedTileRatio,
+            settled: settled
+        )
+    }
+
+    // MARK: - Retina-Safe 1:1 NSBitmapImageRep Downscaling
+
+    public static func scaledDimensions(width: Int, height: Int, maxDimension: Int) -> (Int, Int) {
+        let longest = max(width, height)
+        guard longest > maxDimension, maxDimension > 0 else {
+            return (max(width, 1), max(height, 1))
+        }
+        let ratio = Double(maxDimension) / Double(longest)
+        let targetW = max(1, Int((Double(width) * ratio).rounded()))
+        let targetH = max(1, Int((Double(height) * ratio).rounded()))
+        return (targetW, targetH)
+    }
+
+    /// Downscales and encodes a `CGImage` using an explicit 1:1 pixel `NSBitmapImageRep` + `NSGraphicsContext`
+    /// rather than `NSImage.lockFocus()`, avoiding the 2x Retina doubling bug on HiDPI displays.
+    public static func encodeRetinaSafeJPEG(
+        cgImage: CGImage,
+        maxDimensionPx: Int = ScreenCaptureEngine.defaultMaxDimensionPx,
+        quality: CGFloat = ScreenCaptureEngine.defaultJpegQuality
+    ) throws -> EncodedScreenshot {
+        let (targetW, targetH) = scaledDimensions(
+            width: cgImage.width,
+            height: cgImage.height,
+            maxDimension: maxDimensionPx
+        )
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetW,
+            pixelsHigh: targetH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw ScreenCaptureError.bitmapCreationFailed
+        }
+
+        // Pin logical point size equal to pixel dimensions so backing scale is strictly 1.0x.
+        rep.size = NSSize(width: targetW, height: targetH)
+
+        guard let graphicsContext = NSGraphicsContext(bitmapImageRep: rep) else {
+            throw ScreenCaptureError.bitmapCreationFailed
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphicsContext
+        let cgContext = graphicsContext.cgContext
+        cgContext.interpolationQuality = .high
+        cgContext.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let jpegData = rep.representation(
+            using: .jpeg,
+            properties: [.compressionFactor: quality]
+        ) else {
+            throw ScreenCaptureError.jpegEncodingFailed
+        }
+
+        return EncodedScreenshot(
+            base64: jpegData.base64EncodedString(),
+            mimeType: .jpeg,
+            widthPx: targetW,
+            heightPx: targetH
+        )
+    }
+
+    // MARK: - Lightweight Tile Diff Heuristic
+
+    private func computeChangedTileRatio(for cgImage: CGImage) -> Double {
+        let gridSize = 16
+        var pixels = [UInt8](repeating: 0, count: gridSize * gridSize)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.linearGray),
+              let ctx = CGContext(
+                  data: &pixels,
+                  width: gridSize,
+                  height: gridSize,
+                  bitsPerComponent: 8,
+                  bytesPerRow: gridSize,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.none.rawValue
+              )
+        else {
+            return 0.0
+        }
+
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: gridSize, height: gridSize))
+
+        defer { previousLumaGrid = pixels }
+        guard let previous = previousLumaGrid, previous.count == pixels.count else {
+            return 0.0
+        }
+
+        var changedTiles = 0
+        for idx in 0 ..< pixels.count {
+            let diff = abs(Int(pixels[idx]) - Int(previous[idx]))
+            if diff > 10 {
+                changedTiles += 1
+            }
+        }
+        return Double(changedTiles) / Double(pixels.count)
+    }
+}

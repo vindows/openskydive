@@ -1,0 +1,27 @@
+{
+  "name": "@openskydive/desktop-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dogfood:m1": "tsx src/dogfood-m1.ts",
+    "dogfood:m2": "tsx src/dogfood-m2.ts",
+    "dogfood:m3": "tsx src/dogfood-m3.ts"
+  },
+  "dependencies": {
+    "@openskydive/daemon": "workspace:*",
+    "@openskydive/protocol": "workspace:*",
+    "ws": "^8.18.0"
+  }
+}

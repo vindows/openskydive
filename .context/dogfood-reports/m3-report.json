@@ -1,0 +1,119 @@
+{
+  "milestone": "M3",
+  "startedAt": "2026-12-16T01:37:17.409Z",
+  "completedAt": "2026-12-16T01:37:25.162Z",
+  "daemonMode": "in-process",
+  "daemonUrl": "http://127.0.0.1:4789",
+  "mlxSidecarUrl": "http://127.0.0.1:33199",
+  "totalScenarios": 5,
+  "passedCount": 5,
+  "failedCount": 0,
+  "allPassed": true,
+  "scenarios": [
+    {
+      "id": "m3_scenario_1_local_mlx_live_execution",
+      "name": "Local MLX Sidecar System 1 & System 2 Live Execution",
+      "passed": true,
+      "durationMs": 1507,
+      "screenshotPath": "/tmp/openskydive-dogfood/m3-01-local-mlx-execution.png",
+      "details": {
+        "mlxUrl": "http://127.0.0.1:33199",
+        "mlxHealthy": true,
+        "localModelsEnabled": true,
+        "backend": "cpu-reference",
+        "loadedModels": [
+          "qwen3-vl-2b-8bit-scorer",
+          "moondream-3-point",
+          "Mage-VL-Cowork-4B"
+        ],
+        "localHitsBefore": 0,
+        "localHitsAfter": 4,
+        "turnStatus": "completed",
+        "taskAdded": true,
+        "taskTitles": [
+          "Verify AX bounding box alignment",
+          "Review privacy blackout filters",
+          "Built with Local MLX"
+        ]
+      }
+    },
+    {
+      "id": "m3_scenario_2_confidence_gated_escalation",
+      "name": "Confidence-Gated Local -> Cloud Escalation",
+      "passed": true,
+      "durationMs": 452,
+      "screenshotPath": "/tmp/openskydive-dogfood/m3-02-confidence-escalation.png",
+      "details": {
+        "escalationsBefore": 0,
+        "escalationsAfter": 2,
+        "turnStatus": "completed",
+        "turnSummary": "No matching UI target found for \"Resolve the complex ambiguous multi-hop workflow on the hidden widget\"",
+        "lastEscalationReason": "Local MLX planner confidence 0.42 below threshold 0.78"
+      }
+    },
+    {
+      "id": "m3_scenario_3_memory_pressure_fallback",
+      "name": "Memory-Pressure Auto-Unload & Seamless Fallback",
+      "passed": true,
+      "durationMs": 1449,
+      "screenshotPath": "/tmp/openskydive-dogfood/m3-03-memory-pressure-fallback.png",
+      "details": {
+        "sidecarCriticalLoadedModels": [],
+        "daemonCriticalLocalModelsEnabled": false,
+        "fallbackTurnStatus": "completed",
+        "fallbackTaskAdded": true,
+        "sidecarRecoveredLoadedModels": [
+          "qwen3-vl-2b-8bit-scorer",
+          "moondream-3-point",
+          "Mage-VL-Cowork-4B"
+        ],
+        "daemonRecoveredLocalModelsEnabled": true
+      }
+    },
+    {
+      "id": "m3_scenario_4_macro_compile_replay_and_safety",
+      "name": "Trajectory-to-Macro Compilation, <50ms Replay & Destructive Safety Gate",
+      "passed": true,
+      "durationMs": 2638,
+      "screenshotPath": "/tmp/openskydive-dogfood/m3-04-macro-replay-and-safety.png",
+      "details": {
+        "safeMacroId": "macro-fac962d4",
+        "macroTierHit": true,
+        "zeroCost": true,
+        "dispatchLatencyMs": 5.67,
+        "under50ms": true,
+        "macroHitsBefore": 0,
+        "macroHitsAfter": 1,
+        "taskCountBeforeReplay": 5,
+        "taskCountAfterReplay": 6,
+        "destructiveMacroConfirmationCategory": "destructive_delete",
+        "destructivePausedForConfirm": true,
+        "draftsCountBefore": 2,
+        "draftsCountAfterDeny": 2,
+        "draftsPreservedAfterDeny": true
+      }
+    },
+    {
+      "id": "m3_scenario_5_web_console_local_macros",
+      "name": "Web Console M3 Live Check (Local & Macros Tab)",
+      "passed": true,
+      "durationMs": 1614,
+      "screenshotPath": "/tmp/openskydive-dogfood/m3-web-console-local-macros.png",
+      "details": {
+        "wsConnected": true,
+        "viewportVisible": true,
+        "viewportNaturalWidth": 1231,
+        "localTabActive": true,
+        "sidecarStatusText": "Online",
+        "backendText": "cpu-reference",
+        "memoryPressureText": "Normal",
+        "loadedModelChipCount": 3,
+        "localHits": 8,
+        "cloudEscalations": 2,
+        "macroHits": 1,
+        "macroItemCount": 2,
+        "hasCompileButton": true
+      }
+    }
+  ]
+}
