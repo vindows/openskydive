@@ -450,6 +450,13 @@ public final class DaemonIPCClient: ObservableObject {
         postDaemonSecretsPatch(env)
     }
 
+    /// Awaits Keychain → daemon config sync and reports whether the running daemon accepted it.
+    public func syncKeychainSecretsToDaemonAsync() async -> (ok: Bool, error: String?) {
+        let env = secretsStore.daemonEnvironmentVariables()
+        guard !env.isEmpty else { return (true, nil) }
+        return await postDaemonSecretsPatchAsync(env)
+    }
+
     /// Explicitly removes a cleared Keychain secret from the running daemon's in-memory config.
     public func clearDaemonSecret(for key: SecretKey) {
         postDaemonSecretsPatch([key.environmentVariableName: ""])
@@ -460,10 +467,16 @@ public final class DaemonIPCClient: ObservableObject {
     }
 
     private func postDaemonSecretsPatch(_ keys: [String: String]) {
+        Task {
+            _ = await postDaemonSecretsPatchAsync(keys)
+        }
+    }
+
+    private func postDaemonSecretsPatchAsync(_ keys: [String: String]) async -> (ok: Bool, error: String?) {
         guard let endpoint = Self.daemonHTTPURL(from: daemonURLString, path: "/api/config"),
               let body = try? encoder.encode(SecretsConfigSyncPayload(keys: keys))
         else {
-            return
+            return (false, "Invalid daemon URL")
         }
 
         var request = URLRequest(url: endpoint)
@@ -472,10 +485,18 @@ public final class DaemonIPCClient: ObservableObject {
         request.timeoutInterval = 5
         request.httpBody = body
 
-        let finalRequest = request
-        let activeSession = session
-        Task {
-            _ = try? await activeSession.data(for: finalRequest)
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return (false, "No HTTP response from daemon")
+            }
+            if (200 ..< 300).contains(http.statusCode) {
+                return (true, nil)
+            }
+            let detail = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return (false, "HTTP \(http.statusCode)\(detail.isEmpty ? "" : ": \(detail.prefix(140))")")
+        } catch {
+            return (false, error.localizedDescription)
         }
     }
 

@@ -567,10 +567,17 @@ private struct MenuBarSettingsView: View {
         guard !value.isEmpty else { return }
         do {
             try secretsStore.set(value, for: key)
-            ipcClient.syncKeychainSecretsToDaemon()
             keyDrafts[key] = ""
             refreshSavedSecrets()
-            providerFeedback = "Saved \(key.displayName) & synced."
+            providerFeedback = "Saved \(key.displayName), syncing to daemon…"
+            Task { @MainActor in
+                let result = await ipcClient.syncKeychainSecretsToDaemonAsync()
+                if result.ok {
+                    providerFeedback = "Saved \(key.displayName) & active in daemon."
+                } else {
+                    providerFeedback = "Saved to Keychain, but daemon sync failed (\(result.error ?? "offline"))."
+                }
+            }
         } catch {
             providerFeedback = error.localizedDescription
         }

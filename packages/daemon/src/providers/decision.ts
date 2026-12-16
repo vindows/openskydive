@@ -168,11 +168,16 @@ export interface TypeSafeDecisionOptions {
   fetchFn?: FetchLike;
 }
 
+const OPENCODE_GO_SYSTEMONE_ENDPOINT = "https://opencode.ai/inference/go/systemone/v1/systemone";
+const OPENCODE_CONSOLE_SYSTEMONE_ENDPOINT = "https://opencode.ai/inference/systemone/v1/systemone";
+
 export class TypeSafeDecisionProvider implements DecisionProvider {
   readonly name: string;
   readonly model: string;
   private readonly getApiKey: () => string | undefined;
   private readonly endpoint: string;
+  private readonly hasCustomEndpoint: boolean;
+  private activeEndpoint: string;
   private readonly useOpenCodeGo: boolean;
   private readonly fetchFn: FetchLike;
 
@@ -180,11 +185,13 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
     this.useOpenCodeGo = options.useOpenCodeGo ?? false;
     this.model = options.model ?? "jev-1.14";
     this.name = this.useOpenCodeGo ? "opencode-go-jev" : "typesafe-jev";
+    this.hasCustomEndpoint = Boolean(options.endpoint);
     this.endpoint =
       options.endpoint ??
       (this.useOpenCodeGo
-        ? "https://opencode.ai/inference/go/systemone/v1/systemone"
+        ? OPENCODE_GO_SYSTEMONE_ENDPOINT
         : "https://api.typesafe.ai/v1/systemone");
+    this.activeEndpoint = this.endpoint;
     this.fetchFn = options.fetchFn ?? fetch;
     this.getApiKey =
       "getApiKey" in options ? options.getApiKey : () => options.apiKey;
@@ -238,12 +245,34 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
       questions,
     };
 
-    const response = await this.fetchFn(this.endpoint, {
+    let response = await this.fetchFn(this.activeEndpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal: context.signal,
     });
+
+    if (
+      !response.ok &&
+      this.useOpenCodeGo &&
+      !this.hasCustomEndpoint &&
+      this.activeEndpoint === OPENCODE_GO_SYSTEMONE_ENDPOINT &&
+      (response.status === 401 ||
+        response.status === 402 ||
+        response.status === 403 ||
+        response.status === 404)
+    ) {
+      const consoleResp = await this.fetchFn(OPENCODE_CONSOLE_SYSTEMONE_ENDPOINT, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: context.signal,
+      });
+      if (consoleResp.ok) {
+        this.activeEndpoint = OPENCODE_CONSOLE_SYSTEMONE_ENDPOINT;
+      }
+      response = consoleResp;
+    }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
@@ -1172,13 +1201,23 @@ export class OpenCodeQuotaClient {
     }
 
     try {
-      const response = await this.fetchFn(this.endpoint, {
+      let response = await this.fetchFn(this.endpoint, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "User-Agent": DEFAULT_USER_AGENT,
         },
       });
+
+      if (!response.ok && response.status === 404 && this.endpoint === "https://opencode.ai/inference/go/v1/usage") {
+        response = await this.fetchFn("https://opencode.ai/zen/go/v1/usage", {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "User-Agent": DEFAULT_USER_AGENT,
+          },
+        });
+      }
 
       if (!response.ok) {
         const errText = await response.text().catch(() => "");

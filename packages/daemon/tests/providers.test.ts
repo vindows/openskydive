@@ -298,7 +298,7 @@ describe("Planner Providers & OpenAI SIWC", () => {
       thinking: { type: string };
       messages: Array<{ role: string; content: Array<{ type: string; image_url?: { url: string } }> }>;
     };
-    expect(body.model).toBe("deepseek-flash");
+    expect(body.model).toBe("deepseek-v4.1-flash");
     expect(body.thinking).toEqual({ type: "disabled" });
     const imgPart = body.messages[1].content.find((p) => p.type === "image_url");
     expect(imgPart?.image_url?.url).toContain("data:image/jpeg;base64,");
@@ -306,6 +306,70 @@ describe("Planner Providers & OpenAI SIWC", () => {
     expect(result.actions).toHaveLength(2);
     expect(result.actions[0].type).toBe("click");
     expect(result.actions[1].type).toBe("type");
+  });
+
+  it("OpenCode planner falls back from Go to Console pay-as-you-go and router surfaces real API errors", async () => {
+    const fallbackFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ error: "Go plan required" }, 403))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  actions: [{ type: "speak", text: "Done via OpenCode Console" }],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+
+    const openCodePlanner = new DeepSeekPlannerProvider({
+      transport: "opencode",
+      getApiKey: () => "oc-payg-key",
+      fetchFn: fallbackFetch,
+    });
+
+    const fallbackResult = await openCodePlanner.plan({
+      instruction: "Tell me what is on screen",
+      snapshot: makeSnapshot(true),
+      sessionId: "turn-99",
+    });
+
+    expect(fallbackFetch).toHaveBeenCalledTimes(2);
+    expect(fallbackFetch.mock.calls[0][0]).toBe(
+      "https://opencode.ai/inference/go/openai/v1/chat/completions",
+    );
+    expect(fallbackFetch.mock.calls[1][0]).toBe(
+      "https://opencode.ai/inference/openai/v1/chat/completions",
+    );
+    expect(fallbackResult.actions[0]).toMatchObject({
+      type: "speak",
+      text: "Done via OpenCode Console",
+    });
+
+    const failingFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ error: "invalid_api_key" }, 401));
+    const cm = new ConfigManager(
+      loadConfigFromEnv({}, { secrets: { OPENCODE_API_KEY: "oc-bad-key" } }),
+    );
+    const siwc = new OpenAISiwcClient({ fetchFn: failingFetch });
+    const router = new PlannerProviderRouter(cm, siwc, failingFetch);
+
+    const errPlan = await router.plan({
+      instruction: "Explain the chart on screen",
+      snapshot: makeSnapshot(true),
+    });
+
+    const speakAction = errPlan.actions.find((a) => a.type === "speak");
+    expect(speakAction?.type).toBe("speak");
+    if (speakAction?.type === "speak") {
+      expect(speakAction.text).toContain("HTTP 401");
+      expect(speakAction.text).not.toContain("Connect ChatGPT, OpenCode, or Claude");
+    }
   });
 
   it("Claude Computer Use sends computer_toolset_20260801 & browser_toolset_20260801 and parses batched tool_use", async () => {

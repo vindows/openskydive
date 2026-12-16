@@ -22,6 +22,7 @@ export interface PlannerInput {
   sessionId?: string;
   cursorSpeed?: CursorSpeed;
   signal?: AbortSignal;
+  externalErrors?: string[];
 }
 
 export interface PlannerResult {
@@ -157,24 +158,32 @@ export interface DeepSeekPlannerOptions {
   fetchFn?: FetchLike;
 }
 
+const OPENCODE_GO_CHAT_ENDPOINT =
+  "https://opencode.ai/inference/go/openai/v1/chat/completions";
+const OPENCODE_CONSOLE_CHAT_ENDPOINT =
+  "https://opencode.ai/inference/openai/v1/chat/completions";
+
 export class DeepSeekPlannerProvider implements PlannerProvider {
   readonly name: string;
   readonly model: string;
   private readonly transport: DeepSeekTransport;
   private readonly getApiKey: () => string | undefined;
   private readonly endpoint: string;
+  private readonly hasCustomEndpoint: boolean;
+  private activeEndpoint: string;
+  private omitThinkingParam = false;
   private readonly fetchFn: FetchLike;
 
   constructor(options: DeepSeekPlannerOptions) {
     this.transport = options.transport;
     this.getApiKey = options.getApiKey;
     this.fetchFn = options.fetchFn ?? fetch;
+    this.hasCustomEndpoint = Boolean(options.endpoint);
 
     if (this.transport === "opencode") {
       this.name = "opencode-go-deepseek-flash";
-      this.model = options.model ?? "deepseek-flash";
-      this.endpoint =
-        options.endpoint ?? "https://opencode.ai/inference/go/openai/v1/chat/completions";
+      this.model = options.model ?? "deepseek-v4.1-flash";
+      this.endpoint = options.endpoint ?? OPENCODE_GO_CHAT_ENDPOINT;
     } else if (this.transport === "fireworks") {
       this.name = "fireworks-deepseek-flash";
       this.model = options.model ?? "accounts/fireworks/models/deepseek-v4-1-flash";
@@ -185,10 +194,31 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
       this.model = options.model ?? "deepseek-flash";
       this.endpoint = options.endpoint ?? "https://api.deepseek.com/v1/chat/completions";
     }
+    this.activeEndpoint = this.endpoint;
   }
 
   isConfigured(): boolean {
     return Boolean(this.getApiKey());
+  }
+
+  private buildRequestBody(
+    userContent: Array<Record<string, unknown>>,
+    includeThinking: boolean,
+  ): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      model: this.model,
+      temperature: 0.1,
+      max_tokens: 1024,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: PLANNER_SYSTEM_PROMPT },
+        { role: "user", content: userContent },
+      ],
+    };
+    if (includeThinking) {
+      body.thinking = { type: "disabled" };
+    }
+    return body;
   }
 
   async plan(input: PlannerInput): Promise<PlannerResult> {
@@ -217,31 +247,63 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
     };
 
     if (this.transport === "opencode") {
-      headers["x-opencode-session"] = input.sessionId ?? "openskydive-session";
+      headers["x-opencode-session"] = input.sessionId ?? "ses_openskydive";
     }
-
-    const body = {
-      model: this.model,
-      temperature: 0.1,
-      max_tokens: 1024,
-      thinking: { type: "disabled" },
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: PLANNER_SYSTEM_PROMPT },
-        { role: "user", content: userContent },
-      ],
-    };
 
     if (input.signal?.aborted) {
       throw new Error(`${this.name} plan aborted`);
     }
 
-    const response = await this.fetchFn(this.endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: input.signal,
-    });
+    const postOnce = async (endpoint: string, includeThinking: boolean): Promise<Response> =>
+      this.fetchFn(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(this.buildRequestBody(userContent, includeThinking)),
+        signal: input.signal,
+      });
+
+    let currentEndpoint = this.activeEndpoint;
+    let includeThinking = !this.omitThinkingParam;
+    let response = await postOnce(currentEndpoint, includeThinking);
+
+    // Some OpenAI-compatible gateways reject the DeepSeek-native `thinking` field with HTTP 400.
+    if (!response.ok && response.status === 400 && includeThinking) {
+      includeThinking = false;
+      const retryResp = await postOnce(currentEndpoint, false);
+      if (retryResp.ok) {
+        this.omitThinkingParam = true;
+      }
+      response = retryResp;
+    }
+
+    // If an OpenCode API key is pay-as-you-go (Console) rather than Go, `/inference/go` returns 401/402/403/404.
+    if (
+      !response.ok &&
+      this.transport === "opencode" &&
+      !this.hasCustomEndpoint &&
+      currentEndpoint === OPENCODE_GO_CHAT_ENDPOINT &&
+      (response.status === 401 ||
+        response.status === 402 ||
+        response.status === 403 ||
+        response.status === 404)
+    ) {
+      const consoleResp = await postOnce(OPENCODE_CONSOLE_CHAT_ENDPOINT, includeThinking);
+      if (consoleResp.ok) {
+        this.activeEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+        currentEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+        response = consoleResp;
+      } else if (consoleResp.status === 400 && includeThinking) {
+        const retryConsoleResp = await postOnce(OPENCODE_CONSOLE_CHAT_ENDPOINT, false);
+        if (retryConsoleResp.ok) {
+          this.activeEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+          this.omitThinkingParam = true;
+          currentEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+        }
+        response = retryConsoleResp;
+      } else {
+        response = consoleResp;
+      }
+    }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
@@ -1533,7 +1595,11 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
       ]);
     }
 
-    const noTargetMessage = `No matching UI target found for "${trimmed}" in ${snapshot.activeAppName || "the active window"}. Connect ChatGPT, OpenCode, or Claude in Menu Bar → Accounts (or start Local MLX) for full AI vision & clicking.`;
+    const externalErrors = input.externalErrors ?? [];
+    const noTargetMessage =
+      externalErrors.length > 0
+        ? `Cloud AI provider error (${externalErrors[0]}), and no local UI target matched "${trimmed}" in ${snapshot.activeAppName || "the active window"}.`
+        : `No matching UI target found for "${trimmed}" in ${snapshot.activeAppName || "the active window"}. Connect ChatGPT, OpenCode, or Claude in Menu Bar → Accounts (or start Local MLX) for full AI vision & clicking.`;
     return finish([
       {
         type: "speak",
@@ -1780,9 +1846,15 @@ export class PlannerProviderRouter {
 
   async plan(input: PlannerInput): Promise<PlannerResult> {
     const providers = this.getOrderedProviders();
+    const externalErrors: string[] = [];
     for (const provider of providers) {
       if (input.signal?.aborted) {
         throw new Error("Plan aborted");
+      }
+      if (provider.name === "local-planner") {
+        return this.localPlanner.plan(
+          externalErrors.length > 0 ? { ...input, externalErrors } : input,
+        );
       }
       try {
         const result = await provider.plan(input);
@@ -1816,12 +1888,15 @@ export class PlannerProviderRouter {
         if (input.signal?.aborted) {
           throw err;
         }
+        const reason = err instanceof Error ? err.message : String(err);
         if (provider.name === "local-mlx" && this.escalationController) {
-          const reason = err instanceof Error ? err.message : String(err);
           const fail = this.escalationController.recordLocalFailure(reason);
           if (!fail.escalated) {
             this.escalationController.recordEscalation(reason);
           }
+        } else {
+          externalErrors.push(reason);
+          console.error(`[openskydive:planner] ${provider.name} failed:`, reason);
         }
         // Fall through cleanly to next configured planner
       }
@@ -1829,6 +1904,8 @@ export class PlannerProviderRouter {
     if (input.signal?.aborted) {
       throw new Error("Plan aborted");
     }
-    return this.localPlanner.plan(input);
+    return this.localPlanner.plan(
+      externalErrors.length > 0 ? { ...input, externalErrors } : input,
+    );
   }
 }
