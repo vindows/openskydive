@@ -231,17 +231,30 @@ public struct OAuthProviderConfig: Sendable {
         self.preferredPort = preferredPort
     }
 
+    private static func isValidHostId(_ value: String) -> Bool {
+        if value.hasPrefix("urn:uuid:") {
+            let uuidPart = String(value.dropFirst("urn:uuid:".count))
+            return UUID(uuidString: uuidPart) != nil
+        }
+        return value.hasPrefix("urn:ietf:params:oauth:jwk-thumbprint:") || value.hasPrefix("did:key:")
+    }
+
     public static func stableExtAgentHostId() -> String {
-        if let envHost = ProcessInfo.processInfo.environment["OPENAI_SIWC_HOST_ID"],
-           !envHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let envHost = ProcessInfo.processInfo.environment["OPENAI_SIWC_HOST_ID"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envHost.isEmpty,
+           isValidHostId(envHost)
         {
-            return envHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            return envHost
         }
         let defaults = UserDefaults.standard
-        if let existing = defaults.string(forKey: hostIdDefaultsKey), !existing.isEmpty {
+        if let existing = defaults.string(forKey: hostIdDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty,
+           isValidHostId(existing)
+        {
             return existing
         }
-        let created = "openskydive-mac-\(UUID().uuidString.lowercased())"
+        let created = "urn:uuid:\(UUID().uuidString.lowercased())"
         defaults.set(created, forKey: hostIdDefaultsKey)
         return created
     }
@@ -357,6 +370,19 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: 16)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return base64URLEncode(Data(bytes))
+    }
+
+    private static let rfc3986Unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    private static func percentEncodeRFC3986(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: rfc3986Unreserved) ?? value
+    }
+
+    private static func encodedQueryString(_ pairs: [(String, String)]) -> String {
+        pairs.map { "\(percentEncodeRFC3986($0.0))=\(percentEncodeRFC3986($0.1))" }
+            .joined(separator: "&")
     }
 
     private static func base64URLEncode(_ data: Data) -> String {
@@ -481,25 +507,25 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
                 boundRedirectURI = redirectURI
 
                 let nonce = Self.generateState()
-                var queryItems: [URLQueryItem] = [
-                    URLQueryItem(name: "response_type", value: "code"),
-                    URLQueryItem(name: "client_id", value: config.clientId),
-                    URLQueryItem(name: "ext_agent_host_id", value: config.extAgentHostId),
-                    URLQueryItem(name: "redirect_uri", value: redirectURI),
-                    URLQueryItem(name: "scope", value: config.scopes.joined(separator: " ")),
-                    URLQueryItem(name: "resource", value: config.resource),
-                    URLQueryItem(name: "state", value: expectedState),
-                    URLQueryItem(name: "nonce", value: nonce),
-                    URLQueryItem(name: "code_challenge", value: codeChallenge),
-                    URLQueryItem(name: "code_challenge_method", value: "S256")
+                var queryPairs: [(String, String)] = [
+                    ("response_type", "code"),
+                    ("client_id", config.clientId),
+                    ("ext_agent_host_id", config.extAgentHostId),
+                    ("redirect_uri", redirectURI),
+                    ("scope", config.scopes.joined(separator: " ")),
+                    ("resource", config.resource),
+                    ("state", expectedState),
+                    ("nonce", nonce),
+                    ("code_challenge", codeChallenge),
+                    ("code_challenge_method", "S256")
                 ]
                 // Per OpenAI SIWC spec: send `agent_name_hint` only on initial dynamic registration.
                 if config.clientId == OAuthProviderConfig.dynamicRegistrationClientId {
-                    queryItems.append(URLQueryItem(name: "agent_name_hint", value: config.agentNameHint))
+                    queryPairs.append(("agent_name_hint", config.agentNameHint))
                 }
 
                 var components = URLComponents(url: config.authorizationEndpoint, resolvingAgainstBaseURL: false)
-                components?.queryItems = queryItems
+                components?.percentEncodedQuery = Self.encodedQueryString(queryPairs)
                 guard let authURL = components?.url else {
                     onFinish(.failure(LoopbackOAuthError.invalidAuthorizationURL))
                     return
@@ -651,16 +677,15 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
-        var form = URLComponents()
-        form.queryItems = [
-            URLQueryItem(name: "grant_type", value: "authorization_code"),
-            URLQueryItem(name: "client_id", value: exchangeClientId),
-            URLQueryItem(name: "code", value: callback.authorizationCode),
-            URLQueryItem(name: "redirect_uri", value: callback.redirectURI),
-            URLQueryItem(name: "code_verifier", value: callback.codeVerifier),
-            URLQueryItem(name: "resource", value: config.resource)
-        ]
-        request.httpBody = form.percentEncodedQuery?.data(using: .utf8)
+        let formBody = Self.encodedQueryString([
+            ("grant_type", "authorization_code"),
+            ("client_id", exchangeClientId),
+            ("code", callback.authorizationCode),
+            ("redirect_uri", callback.redirectURI),
+            ("code_verifier", callback.codeVerifier),
+            ("resource", config.resource)
+        ])
+        request.httpBody = formBody.data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1

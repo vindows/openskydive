@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FetchLike } from "./decision.js";
@@ -70,6 +70,22 @@ export function generatePkcePair(): PkcePair {
   };
 }
 
+const VALID_SIWC_HOST_ID_REGEX =
+  /^(?:urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|urn:ietf:params:oauth:jwk-thumbprint:[A-Za-z0-9._:-]+|did:key:[A-Za-z0-9._:-]+)$/i;
+
+let cachedDefaultExtAgentHostId: string | null = null;
+
+function resolveDefaultExtAgentHostId(): string {
+  const fromEnv = process.env.OPENAI_SIWC_HOST_ID?.trim();
+  if (fromEnv && VALID_SIWC_HOST_ID_REGEX.test(fromEnv)) {
+    return fromEnv;
+  }
+  if (!cachedDefaultExtAgentHostId) {
+    cachedDefaultExtAgentHostId = `urn:uuid:${randomUUID().toLowerCase()}`;
+  }
+  return cachedDefaultExtAgentHostId;
+}
+
 export function buildSiwcAuthorizeUrl(params: {
   redirectUri: string;
   codeChallenge: string;
@@ -82,10 +98,11 @@ export function buildSiwcAuthorizeUrl(params: {
   scope?: string;
 }): string {
   const clientId = params.clientId ?? OPENAI_SIWC_CLIENT_ID;
+  const candidateHostId = params.extAgentHostId?.trim();
   const hostId =
-    params.extAgentHostId ??
-    process.env.OPENAI_SIWC_HOST_ID?.trim() ??
-    `openskydive-${createHash("sha256").update(process.env.USER ?? "local").digest("hex").slice(0, 16)}`;
+    candidateHostId && VALID_SIWC_HOST_ID_REGEX.test(candidateHostId)
+      ? candidateHostId
+      : resolveDefaultExtAgentHostId();
 
   const url = new URL(OPENAI_SIWC_AUTHORIZE_URL);
   url.searchParams.set("response_type", "code");

@@ -451,7 +451,9 @@ describe("Planner Providers & OpenAI SIWC", () => {
     const parsedUrl = new URL(flow.authorizeUrl);
     expect(parsedUrl.origin + parsedUrl.pathname).toBe("https://auth.openai.com/api/accounts/authorize");
     expect(parsedUrl.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(parsedUrl.searchParams.get("ext_agent_host_id")).toBeTruthy();
+    expect(parsedUrl.searchParams.get("ext_agent_host_id")).toMatch(
+      /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
     expect(parsedUrl.searchParams.get("agent_name_hint")).toBe("OpenSkydive");
     expect(parsedUrl.searchParams.get("nonce")).toBeTruthy();
     expect(parsedUrl.searchParams.get("scope")).toContain("chatgpt.tokens.use.direct");
