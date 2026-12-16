@@ -4,9 +4,11 @@ import type { AddressInfo } from "node:net";
 import type { FetchLike } from "./decision.js";
 
 export const OPENAI_SIWC_AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize";
-export const OPENAI_SIWC_TOKEN_URL = "https://auth.openai.com/oauth/token";
+export const OPENAI_SIWC_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
 export const OPENAI_SIWC_CLIENT_ID = "dynamic_agent_client";
 export const OPENAI_SIWC_RESOURCE = "https://api.openai.com/v1";
+export const OPENAI_SIWC_SCOPES =
+  "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 export const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 
 export interface PkcePair {
@@ -14,11 +16,13 @@ export interface PkcePair {
   codeChallenge: string;
   codeChallengeMethod: "S256";
   state: string;
+  nonce: string;
 }
 
 export interface SiwcTokens {
   accessToken: string;
   refreshToken?: string;
+  clientId?: string;
   expiresAtMs: number;
   tokenType: string;
   scope?: string;
@@ -35,6 +39,7 @@ export interface SiwcAuthFlowStart {
 export interface SiwcPendingSession {
   pkce: PkcePair;
   redirectUri: string;
+  clientId: string;
   createdAtMs: number;
 }
 
@@ -55,11 +60,13 @@ export function generatePkcePair(): PkcePair {
   const codeVerifier = generateCodeVerifier(32);
   const codeChallenge = computeCodeChallenge(codeVerifier);
   const state = base64UrlEncode(randomBytes(24));
+  const nonce = base64UrlEncode(randomBytes(24));
   return {
     codeVerifier,
     codeChallenge,
     codeChallengeMethod: "S256",
     state,
+    nonce,
   };
 }
 
@@ -67,26 +74,40 @@ export function buildSiwcAuthorizeUrl(params: {
   redirectUri: string;
   codeChallenge: string;
   state: string;
+  nonce?: string;
   clientId?: string;
+  extAgentHostId?: string;
+  agentNameHint?: string;
   resource?: string;
   scope?: string;
 }): string {
+  const clientId = params.clientId ?? OPENAI_SIWC_CLIENT_ID;
+  const hostId =
+    params.extAgentHostId ??
+    process.env.OPENAI_SIWC_HOST_ID?.trim() ??
+    `openskydive-${createHash("sha256").update(process.env.USER ?? "local").digest("hex").slice(0, 16)}`;
+
   const url = new URL(OPENAI_SIWC_AUTHORIZE_URL);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", params.clientId ?? OPENAI_SIWC_CLIENT_ID);
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("ext_agent_host_id", hostId);
+  if (clientId === OPENAI_SIWC_CLIENT_ID) {
+    url.searchParams.set("agent_name_hint", params.agentNameHint ?? "OpenSkydive");
+  }
   url.searchParams.set("redirect_uri", params.redirectUri);
   url.searchParams.set("code_challenge", params.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", params.state);
+  url.searchParams.set("nonce", params.nonce ?? base64UrlEncode(randomBytes(16)));
   url.searchParams.set("resource", params.resource ?? OPENAI_SIWC_RESOURCE);
-  url.searchParams.set("scope", params.scope ?? "openid profile email offline_access");
+  url.searchParams.set("scope", params.scope ?? OPENAI_SIWC_SCOPES);
   return url.toString();
 }
 
 export interface LoopbackCallbackHandle {
   port: number;
   redirectUri: string;
-  waitForCallback: () => Promise<{ code: string; state: string }>;
+  waitForCallback: () => Promise<{ code: string; state: string; clientId?: string }>;
   close: () => Promise<void>;
 }
 
@@ -94,18 +115,20 @@ export async function startLoopbackCallbackServer(
   options: { port?: number; timeoutMs?: number } = {},
 ): Promise<LoopbackCallbackHandle> {
   const timeoutMs = options.timeoutMs ?? 120_000;
-  let resolveCb!: (value: { code: string; state: string }) => void;
+  let resolveCb!: (value: { code: string; state: string; clientId?: string }) => void;
   let rejectCb!: (reason?: unknown) => void;
   let settled = false;
 
-  const callbackPromise = new Promise<{ code: string; state: string }>((resolve, reject) => {
-    resolveCb = resolve;
-    rejectCb = reject;
-  });
+  const callbackPromise = new Promise<{ code: string; state: string; clientId?: string }>(
+    (resolve, reject) => {
+      resolveCb = resolve;
+      rejectCb = reject;
+    },
+  );
 
   const server: Server = createServer((req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (reqUrl.pathname !== "/oauth/callback") {
+    if (reqUrl.pathname !== "/auth/callback" && reqUrl.pathname !== "/oauth/callback") {
       res.writeHead(404, { "Content-Type": "text/plain" });
       res.end("Not Found");
       return;
@@ -113,6 +136,7 @@ export async function startLoopbackCallbackServer(
 
     const code = reqUrl.searchParams.get("code");
     const state = reqUrl.searchParams.get("state");
+    const clientId = reqUrl.searchParams.get("client_id") ?? undefined;
     const error = reqUrl.searchParams.get("error");
 
     if (error) {
@@ -136,7 +160,7 @@ export async function startLoopbackCallbackServer(
 
     if (!settled) {
       settled = true;
-      resolveCb({ code, state });
+      resolveCb({ code, state, clientId });
     }
   });
 
@@ -149,7 +173,7 @@ export async function startLoopbackCallbackServer(
   });
 
   const address = server.address() as AddressInfo;
-  const redirectUri = `http://127.0.0.1:${address.port}/oauth/callback`;
+  const redirectUri = `http://127.0.0.1:${address.port}/auth/callback`;
 
   const close = async () => {
     if (!server.listening) return;
@@ -192,7 +216,7 @@ export interface OpenAISiwcClientOptions {
 }
 
 export class OpenAISiwcClient {
-  private readonly clientId: string;
+  private clientId: string;
   private readonly tokenUrl: string;
   private readonly responsesUrl: string;
   private readonly fetchFn: FetchLike;
@@ -204,7 +228,10 @@ export class OpenAISiwcClient {
   private activeLoopback: LoopbackCallbackHandle | null = null;
 
   constructor(options: OpenAISiwcClientOptions = {}) {
-    this.clientId = options.clientId ?? OPENAI_SIWC_CLIENT_ID;
+    this.clientId =
+      options.clientId ??
+      options.initialTokens?.clientId ??
+      OPENAI_SIWC_CLIENT_ID;
     this.tokenUrl = options.tokenUrl ?? OPENAI_SIWC_TOKEN_URL;
     this.responsesUrl = options.responsesUrl ?? OPENAI_RESPONSES_URL;
     this.fetchFn = options.fetchFn ?? fetch;
@@ -226,15 +253,25 @@ export class OpenAISiwcClient {
 
   setTokens(tokens: SiwcTokens | null): void {
     this.tokens = tokens ? { ...tokens } : null;
+    if (tokens?.clientId && tokens.clientId !== OPENAI_SIWC_CLIENT_ID) {
+      this.clientId = tokens.clientId;
+    } else if (!tokens) {
+      this.clientId = OPENAI_SIWC_CLIENT_ID;
+    }
   }
 
   hydrateFromTokens(params: {
     accessToken?: string;
     refreshToken?: string;
+    clientId?: string;
     expiresAtMs?: number;
   }): boolean {
     const accessToken = params.accessToken?.trim() || "";
     const refreshToken = params.refreshToken?.trim() || undefined;
+    const clientId = params.clientId?.trim() || undefined;
+    if (clientId && clientId !== OPENAI_SIWC_CLIENT_ID) {
+      this.clientId = clientId;
+    }
     if (!accessToken && !refreshToken) {
       return false;
     }
@@ -242,6 +279,7 @@ export class OpenAISiwcClient {
     this.tokens = {
       accessToken,
       refreshToken,
+      clientId: this.clientId !== OPENAI_SIWC_CLIENT_ID ? this.clientId : undefined,
       expiresAtMs: params.expiresAtMs ?? defaultExpiresAtMs,
       tokenType: "Bearer",
     };
@@ -255,7 +293,7 @@ export class OpenAISiwcClient {
     }
 
     const pkce = generatePkcePair();
-    let redirectUri = `http://127.0.0.1:${options.port ?? 1455}/oauth/callback`;
+    let redirectUri = `http://127.0.0.1:${options.port ?? 1455}/auth/callback`;
 
     if (options.listenLoopback !== false) {
       const loopback = await startLoopbackCallbackServer({ port: options.port ?? 0 });
@@ -265,8 +303,8 @@ export class OpenAISiwcClient {
       // Handle callback in background without crashing daemon on timeout/cancel
       void loopback
         .waitForCallback()
-        .then(async ({ code, state }) => {
-          await this.exchangeCode(code, state);
+        .then(async ({ code, state, clientId }) => {
+          await this.exchangeCode(code, state, clientId);
         })
         .catch(() => {
           // Callback timed out or server closed
@@ -281,6 +319,7 @@ export class OpenAISiwcClient {
     this.pendingSessions.set(pkce.state, {
       pkce,
       redirectUri,
+      clientId: this.clientId,
       createdAtMs: this.now(),
     });
 
@@ -288,6 +327,7 @@ export class OpenAISiwcClient {
       redirectUri,
       codeChallenge: pkce.codeChallenge,
       state: pkce.state,
+      nonce: pkce.nonce,
       clientId: this.clientId,
     });
 
@@ -307,16 +347,24 @@ export class OpenAISiwcClient {
     }
   }
 
-  async exchangeCode(code: string, state: string): Promise<SiwcTokens> {
+  async exchangeCode(code: string, state: string, issuedClientId?: string): Promise<SiwcTokens> {
     const session = this.pendingSessions.get(state);
     if (!session) {
       throw new Error("Unknown or expired OAuth state parameter");
     }
     this.pendingSessions.delete(state);
 
+    const effectiveClientId =
+      issuedClientId && issuedClientId.trim().length > 0
+        ? issuedClientId.trim()
+        : session.clientId;
+    if (effectiveClientId && effectiveClientId !== OPENAI_SIWC_CLIENT_ID) {
+      this.clientId = effectiveClientId;
+    }
+
     const body = new URLSearchParams({
       grant_type: "authorization_code",
-      client_id: this.clientId,
+      client_id: effectiveClientId,
       code,
       redirect_uri: session.redirectUri,
       code_verifier: session.pkce.codeVerifier,
@@ -348,6 +396,7 @@ export class OpenAISiwcClient {
     const tokens: SiwcTokens = {
       accessToken: json.access_token,
       refreshToken: json.refresh_token,
+      clientId: effectiveClientId !== OPENAI_SIWC_CLIENT_ID ? effectiveClientId : undefined,
       expiresAtMs: this.now() + (json.expires_in ?? 3600) * 1000,
       tokenType: json.token_type ?? "Bearer",
       scope: json.scope,

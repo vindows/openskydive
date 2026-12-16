@@ -253,6 +253,7 @@ export async function createDaemonServer(
     siwcClient.hydrateFromTokens({
       accessToken: initialSecrets.OPENAI_SIWC_ACCESS_TOKEN,
       refreshToken: initialSecrets.OPENAI_SIWC_REFRESH_TOKEN,
+      clientId: initialSecrets.OPENAI_SIWC_CLIENT_ID,
     });
   }
   const quotaClient = new OpenCodeQuotaClient({
@@ -564,6 +565,7 @@ export async function createDaemonServer(
           siwcClient.hydrateFromTokens({
             accessToken: latestSecrets.OPENAI_SIWC_ACCESS_TOKEN,
             refreshToken: latestSecrets.OPENAI_SIWC_REFRESH_TOKEN,
+            clientId: latestSecrets.OPENAI_SIWC_CLIENT_ID,
           });
         } else if (
           body &&

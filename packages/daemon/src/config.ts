@@ -62,6 +62,7 @@ export interface ProviderSecrets {
   OPENAI_API_KEY?: string;
   OPENAI_SIWC_ACCESS_TOKEN?: string;
   OPENAI_SIWC_REFRESH_TOKEN?: string;
+  OPENAI_SIWC_CLIENT_ID?: string;
   LOCAL_MLX_URL?: string;
 }
 
@@ -132,6 +133,7 @@ export const ConfigUpdateSchema = z
         OPENAI_API_KEY: z.string().nullable().optional(),
         OPENAI_SIWC_ACCESS_TOKEN: z.string().nullable().optional(),
         OPENAI_SIWC_REFRESH_TOKEN: z.string().nullable().optional(),
+        OPENAI_SIWC_CLIENT_ID: z.string().nullable().optional(),
         LOCAL_MLX_URL: OptionalUrlOrEmptySchema,
       })
       .optional(),
@@ -144,6 +146,7 @@ export const ConfigUpdateSchema = z
     OPENAI_API_KEY: z.string().nullable().optional(),
     OPENAI_SIWC_ACCESS_TOKEN: z.string().nullable().optional(),
     OPENAI_SIWC_REFRESH_TOKEN: z.string().nullable().optional(),
+    OPENAI_SIWC_CLIENT_ID: z.string().nullable().optional(),
     LOCAL_MLX_URL: OptionalUrlOrEmptySchema,
   })
   .strict();
@@ -180,6 +183,9 @@ export function loadConfigFromEnv(
     ),
     OPENAI_SIWC_REFRESH_TOKEN: nonEmpty(
       overrides.secrets?.OPENAI_SIWC_REFRESH_TOKEN ?? env.OPENAI_SIWC_REFRESH_TOKEN,
+    ),
+    OPENAI_SIWC_CLIENT_ID: nonEmpty(
+      overrides.secrets?.OPENAI_SIWC_CLIENT_ID ?? env.OPENAI_SIWC_CLIENT_ID,
     ),
     LOCAL_MLX_URL: nonEmpty(overrides.secrets?.LOCAL_MLX_URL ?? env.LOCAL_MLX_URL),
   };
@@ -253,6 +259,7 @@ const SECRET_KEYS = [
   "OPENAI_API_KEY",
   "OPENAI_SIWC_ACCESS_TOKEN",
   "OPENAI_SIWC_REFRESH_TOKEN",
+  "OPENAI_SIWC_CLIENT_ID",
   "LOCAL_MLX_URL",
 ] as const;
 

@@ -147,6 +147,15 @@ private struct MenuBarSettingsView: View {
             refreshSavedSecrets()
             ipcClient.refreshLocalStatus()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                refreshPermissions()
+            }
+        }
     }
 
     private var headerBar: some View {
@@ -416,8 +425,10 @@ private struct MenuBarSettingsView: View {
                     Button("Sign Out") {
                         try? secretsStore.delete(.openAIAccessToken)
                         try? secretsStore.delete(.openAIRefreshToken)
+                        try? secretsStore.delete(.openAIClientId)
                         ipcClient.clearDaemonSecret(for: .openAIAccessToken)
                         ipcClient.clearDaemonSecret(for: .openAIRefreshToken)
+                        ipcClient.clearDaemonSecret(for: .openAIClientId)
                         refreshSavedSecrets()
                         providerFeedback = "Signed out of ChatGPT."
                     }

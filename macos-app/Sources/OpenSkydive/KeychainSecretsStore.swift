@@ -14,6 +14,7 @@ public enum SecretKey: String, CaseIterable, Identifiable, Sendable {
     case openAIApiKey = "openai_api_key"
     case openAIAccessToken = "openai_siwc_access_token"
     case openAIRefreshToken = "openai_siwc_refresh_token"
+    case openAIClientId = "openai_siwc_client_id"
 
     public var id: String { rawValue }
 
@@ -28,6 +29,7 @@ public enum SecretKey: String, CaseIterable, Identifiable, Sendable {
         case .openAIApiKey: return "OpenAI API Key"
         case .openAIAccessToken: return "OpenAI SIWC Access Token"
         case .openAIRefreshToken: return "OpenAI SIWC Refresh Token"
+        case .openAIClientId: return "OpenAI SIWC Client ID"
         }
     }
 
@@ -42,6 +44,7 @@ public enum SecretKey: String, CaseIterable, Identifiable, Sendable {
         case .openAIApiKey: return "OPENAI_API_KEY"
         case .openAIAccessToken: return "OPENAI_SIWC_ACCESS_TOKEN"
         case .openAIRefreshToken: return "OPENAI_SIWC_REFRESH_TOKEN"
+        case .openAIClientId: return "OPENAI_SIWC_CLIENT_ID"
         }
     }
 
@@ -65,6 +68,8 @@ public enum SecretKey: String, CaseIterable, Identifiable, Sendable {
             return "Managed automatically via Sign in with ChatGPT / OpenAI loopback PKCE OAuth."
         case .openAIRefreshToken:
             return "Stored securely in Keychain to refresh OpenAI SIWC sessions."
+        case .openAIClientId:
+            return "Issued OpenAI SIWC dynamic client ID (oaiapp_...) saved for reauthorization and token refresh."
         }
     }
 }
@@ -184,11 +189,15 @@ public final class KeychainSecretsStore: Sendable {
 // MARK: - Loopback 127.0.0.1 PKCE OAuth Helper (OpenAI SIWC)
 
 public struct OAuthProviderConfig: Sendable {
+    public static let dynamicRegistrationClientId = "dynamic_agent_client"
+    private static let hostIdDefaultsKey = "com.openskydive.siwc.extAgentHostId"
+
     public var authorizationEndpoint: URL
     public var tokenEndpoint: URL
     public var clientId: String
     public var resource: String
     public var agentNameHint: String
+    public var extAgentHostId: String
     public var scopes: [String]
     public var callbackPath: String
     public var preferredPort: UInt16
@@ -199,8 +208,16 @@ public struct OAuthProviderConfig: Sendable {
         clientId: String,
         resource: String = "https://api.openai.com/v1",
         agentNameHint: String = "OpenSkydive",
-        scopes: [String] = ["openid", "profile", "email", "offline_access"],
-        callbackPath: String = "/oauth/callback",
+        extAgentHostId: String = OAuthProviderConfig.stableExtAgentHostId(),
+        scopes: [String] = [
+            "openid",
+            "profile",
+            "email",
+            "offline_access",
+            "resource.invoke",
+            "chatgpt.tokens.use.direct"
+        ],
+        callbackPath: String = "/auth/callback",
         preferredPort: UInt16 = 1455
     ) {
         self.authorizationEndpoint = authorizationEndpoint
@@ -208,20 +225,58 @@ public struct OAuthProviderConfig: Sendable {
         self.clientId = clientId
         self.resource = resource
         self.agentNameHint = agentNameHint
+        self.extAgentHostId = extAgentHostId
         self.scopes = scopes
         self.callbackPath = callbackPath
         self.preferredPort = preferredPort
     }
 
+    public static func stableExtAgentHostId() -> String {
+        if let envHost = ProcessInfo.processInfo.environment["OPENAI_SIWC_HOST_ID"],
+           !envHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return envHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let defaults = UserDefaults.standard
+        if let existing = defaults.string(forKey: hostIdDefaultsKey), !existing.isEmpty {
+            return existing
+        }
+        let created = "openskydive-mac-\(UUID().uuidString.lowercased())"
+        defaults.set(created, forKey: hostIdDefaultsKey)
+        return created
+    }
+
     public static var openAISIWCDefault: OAuthProviderConfig {
-        OAuthProviderConfig(
+        let savedClientId = (try? KeychainSecretsStore.shared.get(.openAIClientId))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let envClientId = ProcessInfo.processInfo.environment["OPENAI_SIWC_CLIENT_ID"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedClientId: String = {
+            if let envClientId, !envClientId.isEmpty, envClientId != dynamicRegistrationClientId {
+                return envClientId
+            }
+            if let savedClientId, !savedClientId.isEmpty, savedClientId != dynamicRegistrationClientId {
+                return savedClientId
+            }
+            return dynamicRegistrationClientId
+        }()
+
+        return OAuthProviderConfig(
             authorizationEndpoint: URL(string: "https://auth.openai.com/api/accounts/authorize")!,
             tokenEndpoint: URL(string: "https://auth.openai.com/api/accounts/oauth/token")!,
-            clientId: ProcessInfo.processInfo.environment["OPENAI_SIWC_CLIENT_ID"] ?? "dynamic_agent_client",
+            clientId: resolvedClientId,
             resource: "https://api.openai.com/v1",
             agentNameHint: "OpenSkydive",
-            scopes: ["openid", "profile", "email", "offline_access"],
-            callbackPath: "/oauth/callback",
+            extAgentHostId: stableExtAgentHostId(),
+            scopes: [
+                "openid",
+                "profile",
+                "email",
+                "offline_access",
+                "resource.invoke",
+                "chatgpt.tokens.use.direct"
+            ],
+            callbackPath: "/auth/callback",
             preferredPort: 1455
         )
     }
@@ -232,6 +287,7 @@ public struct OAuthCallbackResult: Sendable {
     public let state: String
     public let codeVerifier: String
     public let redirectURI: String
+    public let issuedClientId: String?
 }
 
 public struct OAuthTokenResponse: Codable, Sendable {
@@ -253,6 +309,7 @@ public enum LoopbackOAuthError: LocalizedError {
     case invalidAuthorizationURL
     case stateMismatch
     case missingAuthorizationCode(String?)
+    case missingIssuedClientId
     case timedOut
     case cancelled
     case tokenExchangeFailed(Int, String)
@@ -267,6 +324,8 @@ public enum LoopbackOAuthError: LocalizedError {
             return "OAuth state mismatch; possible CSRF attempt."
         case let .missingAuthorizationCode(detail):
             return "OAuth callback did not contain an authorization code (\(detail ?? "unknown error"))."
+        case .missingIssuedClientId:
+            return "OpenAI dynamic registration did not return an issued client_id. Please try signing in again."
         case .timedOut:
             return "Timed out waiting for OAuth callback on 127.0.0.1."
         case .cancelled:
@@ -421,18 +480,26 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
                 let redirectURI = "http://127.0.0.1:\(boundPort)\(config.callbackPath)"
                 boundRedirectURI = redirectURI
 
-                var components = URLComponents(url: config.authorizationEndpoint, resolvingAgainstBaseURL: false)
-                components?.queryItems = [
+                let nonce = Self.generateState()
+                var queryItems: [URLQueryItem] = [
                     URLQueryItem(name: "response_type", value: "code"),
                     URLQueryItem(name: "client_id", value: config.clientId),
+                    URLQueryItem(name: "ext_agent_host_id", value: config.extAgentHostId),
                     URLQueryItem(name: "redirect_uri", value: redirectURI),
                     URLQueryItem(name: "scope", value: config.scopes.joined(separator: " ")),
-                    URLQueryItem(name: "state", value: expectedState),
-                    URLQueryItem(name: "code_challenge", value: codeChallenge),
-                    URLQueryItem(name: "code_challenge_method", value: "S256"),
                     URLQueryItem(name: "resource", value: config.resource),
-                    URLQueryItem(name: "agent_name_hint", value: config.agentNameHint)
+                    URLQueryItem(name: "state", value: expectedState),
+                    URLQueryItem(name: "nonce", value: nonce),
+                    URLQueryItem(name: "code_challenge", value: codeChallenge),
+                    URLQueryItem(name: "code_challenge_method", value: "S256")
                 ]
+                // Per OpenAI SIWC spec: send `agent_name_hint` only on initial dynamic registration.
+                if config.clientId == OAuthProviderConfig.dynamicRegistrationClientId {
+                    queryItems.append(URLQueryItem(name: "agent_name_hint", value: config.agentNameHint))
+                }
+
+                var components = URLComponents(url: config.authorizationEndpoint, resolvingAgainstBaseURL: false)
+                components?.queryItems = queryItems
                 guard let authURL = components?.url else {
                     onFinish(.failure(LoopbackOAuthError.invalidAuthorizationURL))
                     return
@@ -501,6 +568,7 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
                 let queryItems = components.queryItems ?? []
                 let returnedState = queryItems.first(where: { $0.name == "state" })?.value
                 let code = queryItems.first(where: { $0.name == "code" })?.value
+                let returnedClientId = queryItems.first(where: { $0.name == "client_id" })?.value
                 let oauthError = queryItems.first(where: { $0.name == "error" })?.value
 
                 guard returnedState == expectedState else {
@@ -523,6 +591,25 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
                     return
                 }
 
+                let resolvedClientId: String? = {
+                    if let returnedClientId, !returnedClientId.isEmpty {
+                        return returnedClientId
+                    }
+                    return config.clientId == OAuthProviderConfig.dynamicRegistrationClientId ? nil : config.clientId
+                }()
+
+                if config.clientId == OAuthProviderConfig.dynamicRegistrationClientId {
+                    guard let resolvedClientId, resolvedClientId != OAuthProviderConfig.dynamicRegistrationClientId else {
+                        Self.sendHTTPResponse(
+                            on: connection,
+                            status: "400 Bad Request",
+                            body: "<html><body><h3>OpenSkydive sign-in failed: missing issued client_id.</h3></body></html>"
+                        )
+                        onFinish(.failure(LoopbackOAuthError.missingIssuedClientId))
+                        return
+                    }
+                }
+
                 Self.sendHTTPResponse(
                     on: connection,
                     status: "200 OK",
@@ -539,7 +626,8 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
                     authorizationCode: code,
                     state: expectedState,
                     codeVerifier: codeVerifier,
-                    redirectURI: boundRedirectURI
+                    redirectURI: boundRedirectURI,
+                    issuedClientId: resolvedClientId
                 )))
             }
         }
@@ -552,6 +640,13 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
         config: OAuthProviderConfig = .openAISIWCDefault,
         store: KeychainSecretsStore = .shared
     ) async throws -> OAuthTokenResponse {
+        let exchangeClientId = callback.issuedClientId ?? config.clientId
+        guard !exchangeClientId.isEmpty,
+              exchangeClientId != OAuthProviderConfig.dynamicRegistrationClientId
+        else {
+            throw LoopbackOAuthError.missingIssuedClientId
+        }
+
         var request = URLRequest(url: config.tokenEndpoint)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -559,7 +654,7 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
         var form = URLComponents()
         form.queryItems = [
             URLQueryItem(name: "grant_type", value: "authorization_code"),
-            URLQueryItem(name: "client_id", value: config.clientId),
+            URLQueryItem(name: "client_id", value: exchangeClientId),
             URLQueryItem(name: "code", value: callback.authorizationCode),
             URLQueryItem(name: "redirect_uri", value: callback.redirectURI),
             URLQueryItem(name: "code_verifier", value: callback.codeVerifier),
@@ -575,6 +670,7 @@ public final class LoopbackPKCEOAuthHelper: @unchecked Sendable {
         }
 
         let tokens = try JSONDecoder().decode(OAuthTokenResponse.self, from: data)
+        try store.set(exchangeClientId, for: .openAIClientId)
         try store.set(tokens.accessToken, for: .openAIAccessToken)
         if let refreshToken = tokens.refreshToken, !refreshToken.isEmpty {
             try store.set(refreshToken, for: .openAIRefreshToken)

@@ -451,8 +451,35 @@ describe("Planner Providers & OpenAI SIWC", () => {
     const parsedUrl = new URL(flow.authorizeUrl);
     expect(parsedUrl.origin + parsedUrl.pathname).toBe("https://auth.openai.com/api/accounts/authorize");
     expect(parsedUrl.searchParams.get("client_id")).toBe("dynamic_agent_client");
+    expect(parsedUrl.searchParams.get("ext_agent_host_id")).toBeTruthy();
+    expect(parsedUrl.searchParams.get("agent_name_hint")).toBe("OpenSkydive");
+    expect(parsedUrl.searchParams.get("nonce")).toBeTruthy();
+    expect(parsedUrl.searchParams.get("scope")).toContain("chatgpt.tokens.use.direct");
+    expect(parsedUrl.searchParams.get("redirect_uri")).toContain("/auth/callback");
     expect(parsedUrl.searchParams.get("resource")).toBe("https://api.openai.com/v1");
     expect(parsedUrl.searchParams.get("code_challenge_method")).toBe("S256");
+
+    // Verify dynamic registration callback saves and exchanges issued oaiapp_... client_id (not dynamic_agent_client)
+    const exchangeFetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: "siwc-live-access",
+          refresh_token: "siwc-live-refresh",
+          expires_in: 3600,
+          token_type: "Bearer",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const freshSiwc = new OpenAISiwcClient({ fetchFn: exchangeFetch });
+    const freshFlow = await freshSiwc.startAuthFlow({ listenLoopback: false });
+    const exchanged = await freshSiwc.exchangeCode("auth-code-123", freshFlow.state, "oaiapp_issued_xyz");
+    expect(exchanged.clientId).toBe("oaiapp_issued_xyz");
+    expect(exchangeFetch).toHaveBeenCalledTimes(1);
+    const [exUrl, exInit] = exchangeFetch.mock.calls[0];
+    expect(exUrl).toBe("https://auth.openai.com/api/accounts/oauth/token");
+    expect(String(exInit?.body)).toContain("client_id=oaiapp_issued_xyz");
+    expect(String(exInit?.body)).not.toContain("dynamic_agent_client");
 
     // Two concurrent token requests must serialize into a single refresh call
     const [t1, t2] = await Promise.all([siwc.getValidAccessToken(), siwc.getValidAccessToken()]);
