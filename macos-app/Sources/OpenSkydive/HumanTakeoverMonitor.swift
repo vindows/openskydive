@@ -213,9 +213,14 @@ public final class HumanTakeoverMonitor {
 
         case .mouseMoved:
             guard isAgentActing else { return }
+            // WindowServer often emits coalesced `.mouseMoved` echoes of our own synthetic cursor steps
+            // without preserving `.eventSourceUserData`; ignore points along our synthetic trajectory.
+            if HIDActuator.isLikelySyntheticMouseEcho(at: event.location) {
+                return
+            }
             let deltaX = abs(event.getIntegerValueField(.mouseEventDeltaX))
             let deltaY = abs(event.getIntegerValueField(.mouseEventDeltaY))
-            if deltaX > 2 || deltaY > 2 {
+            if deltaX > 6 || deltaY > 6 {
                 onPhysicalHumanTakeover?(.physicalMouse)
             }
 

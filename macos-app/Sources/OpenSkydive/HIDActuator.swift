@@ -37,9 +37,56 @@ public enum HIDActuatorError: LocalizedError {
     }
 }
 
+private final class SyntheticMouseTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var previousPoint: CGPoint?
+    private var lastPoint: CGPoint?
+    private var lastTimestamp: CFAbsoluteTime = 0
+
+    func record(point: CGPoint) {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        previousPoint = lastPoint ?? point
+        lastPoint = point
+        lastTimestamp = now
+        lock.unlock()
+    }
+
+    func isLikelyEcho(at location: CGPoint, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Bool {
+        lock.lock()
+        let prev = previousPoint
+        let last = lastPoint
+        let ts = lastTimestamp
+        lock.unlock()
+
+        guard let last, ts > 0, (now - ts) <= 0.16 else {
+            return false
+        }
+        let distToLast = hypot(location.x - last.x, location.y - last.y)
+        if distToLast <= 36.0 {
+            return true
+        }
+        if let prev {
+            let minX = min(prev.x, last.x) - 24.0
+            let maxX = max(prev.x, last.x) + 24.0
+            let minY = min(prev.y, last.y) - 24.0
+            let maxY = max(prev.y, last.y) + 24.0
+            if location.x >= minX && location.x <= maxX && location.y >= minY && location.y <= maxY {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 public final class HIDActuator: @unchecked Sendable {
     /// ASCII "SKYD" — stamped onto every synthetic CGEvent so `HumanTakeoverMonitor` ignores our own input.
     public static let syntheticEventTag: Int64 = 0x534B5944
+    private static let syntheticMouseTracker = SyntheticMouseTracker()
+
+    public static func isLikelySyntheticMouseEcho(at location: CGPoint) -> Bool {
+        syntheticMouseTracker.isLikelyEcho(at: location)
+    }
 
     private let abortLock = NSLock()
     private var aborted: Bool = false
@@ -622,7 +669,8 @@ public final class HIDActuator: @unchecked Sendable {
         clickState: Int64
     ) throws {
         try ensureAccessibilityPermission()
-        let source = CGEventSource(stateID: .hidSystemState)
+        Self.syntheticMouseTracker.record(point: point)
+        let source = CGEventSource(stateID: .privateState) ?? CGEventSource(stateID: .hidSystemState)
         guard let event = CGEvent(
             mouseEventSource: source,
             mouseType: type,

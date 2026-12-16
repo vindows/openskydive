@@ -239,11 +239,42 @@ public final class ScreenCaptureEngine {
             throw error
         }
 
+        let frontApp = ActiveTargetAppTracker.shared.resolveTargetApplication()
+        let activeBundleId = frontApp?.bundleIdentifier ?? ""
+        let activeAppName = frontApp?.localizedName ?? "Unknown"
+
+        let activeSCWindow = content.windows.first(where: { window in
+            window.owningApplication?.processID == frontApp?.processIdentifier
+                && window.isOnScreen
+                && window.frame.width >= 80
+                && window.frame.height >= 60
+        })
+        let scWindowTitle = activeSCWindow?.title ?? content.windows.first(where: { window in
+            window.owningApplication?.processID == frontApp?.processIdentifier
+                && window.isOnScreen
+                && !(window.title?.isEmpty ?? true)
+        })?.title
+
+        // Prefer the display hosting the active foreground window (crucial for multi-display Macs),
+        // falling back to the cursor display when no window frame is available.
         let ordered = orderedDisplays()
+        let activeWindowCenter: CGPoint? = activeSCWindow.map {
+            CGPoint(x: $0.frame.midX, y: $0.frame.midY)
+        }
+        let preferredDisplayEntry = activeWindowCenter.flatMap { center in
+            ordered.first { entry in
+                let f = entry.info.frame
+                return Double(center.x) >= f.x
+                    && Double(center.x) <= f.x + f.width
+                    && Double(center.y) >= f.y
+                    && Double(center.y) <= f.y + f.height
+            }
+        } ?? ordered.first
+
         let selectedDisplay: SCDisplay
         let displayInfo: DisplayInfo
 
-        if let preferred = ordered.first,
+        if let preferred = preferredDisplayEntry,
            let matchedSC = content.displays.first(where: { $0.displayID == preferred.displayId })
         {
             selectedDisplay = matchedSC
@@ -269,16 +300,6 @@ public final class ScreenCaptureEngine {
         }
 
         let (filter, redactedBundles) = blackoutManager.makeContentFilter(for: selectedDisplay, from: content)
-
-        let frontApp = ActiveTargetAppTracker.shared.resolveTargetApplication()
-        let activeBundleId = frontApp?.bundleIdentifier ?? ""
-        let activeAppName = frontApp?.localizedName ?? "Unknown"
-
-        let scWindowTitle = content.windows.first(where: { window in
-            window.owningApplication?.processID == frontApp?.processIdentifier
-                && window.isOnScreen
-                && !(window.title?.isEmpty ?? true)
-        })?.title
 
         // Collect AX tree only if frontmost app is not itself privacy-blacklisted.
         let isFrontBlacklisted = blackoutManager.isWindowBlacklisted(

@@ -294,7 +294,12 @@ public final class OverlayWindowController {
         ipcClient.$daemonState
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                self?.viewModel.isAgentActing = (state == .acting)
+                guard let self else { return }
+                let acting = (state == .acting)
+                self.viewModel.isAgentActing = acting
+                if !acting {
+                    self.viewModel.updateCursor(nil)
+                }
             }
             .store(in: &cancellables)
     }
@@ -482,7 +487,7 @@ private struct OverlayCanvasView: View {
     let onToggleChecklistItem: (String, String) -> Void
 
     private var shouldAnimateVectors: Bool {
-        !viewModel.annotations.isEmpty || viewModel.cursorPosition != nil
+        !viewModel.annotations.isEmpty || (viewModel.isAgentActing && viewModel.cursorPosition != nil)
     }
 
     var body: some View {
@@ -491,7 +496,9 @@ private struct OverlayCanvasView: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimateVectors)) { timeline in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { context, _ in
-                    drawCursorTrail(in: &context)
+                    if viewModel.isAgentActing {
+                        drawCursorTrail(in: &context)
+                    }
                     for annotation in viewModel.annotations {
                         drawVectorAnnotation(annotation, elapsed: elapsed, in: &context)
                     }
@@ -499,8 +506,11 @@ private struct OverlayCanvasView: View {
             }
             .allowsHitTesting(false)
 
-            // Flying blue OpenSkydive agent cursor head.
-            if let cursor = viewModel.cursorPosition, displayFrameCG.contains(cursor) {
+            // Flying blue OpenSkydive agent cursor head (only while actively executing an action).
+            if viewModel.isAgentActing,
+               let cursor = viewModel.cursorPosition,
+               displayFrameCG.contains(cursor)
+            {
                 let local = toLocal(cursor)
                 FlyingCursorIndicator()
                     .position(x: local.x, y: local.y)

@@ -306,7 +306,10 @@ public final class DaemonIPCClient: ObservableObject {
 
         self.actuator.onCursorMoved = { [weak self] point in
             Task { @MainActor [weak self] in
-                self?.liveCursorPosition = point
+                guard let self, self.daemonState == .acting, !self.actuator.isAborted else {
+                    return
+                }
+                self.liveCursorPosition = point
             }
         }
 
@@ -1205,6 +1208,7 @@ public final class DaemonIPCClient: ObservableObject {
             }
             if state != .acting {
                 takeoverMonitor.isAgentActing = false
+                liveCursorPosition = nil
             }
 
         case let .turnCompleted(_, status, summary, totalLatencyMs, _):

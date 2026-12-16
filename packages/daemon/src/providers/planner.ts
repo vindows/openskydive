@@ -113,6 +113,28 @@ export function parseValidatedActions(rawActions: unknown, maxActions = 5): Agen
   return valid;
 }
 
+export function toGlobalDisplayPoint(
+  x: number,
+  y: number,
+  display: DisplayInfo,
+): { x: number; y: number } {
+  // Computer-use models emit coordinates relative to the captured display image (0..width, 0..height).
+  // Offset into global macOS CoreGraphics coordinates when the active window is on a secondary display.
+  const hasOriginOffset = display.frame.x !== 0 || display.frame.y !== 0;
+  const looksLocal =
+    x >= 0 && x <= display.widthPoints && y >= 0 && y <= display.heightPoints;
+  if (hasOriginOffset && looksLocal) {
+    return {
+      x: Math.round(display.frame.x + x),
+      y: Math.round(display.frame.y + y),
+    };
+  }
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+  };
+}
+
 export function scaleGeminiNormalizedPoint(
   xNorm: number,
   yNorm: number,
@@ -278,6 +300,7 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
     name: string,
     input: Record<string, unknown>,
     speed: CursorSpeed,
+    display: DisplayInfo,
   ): AgentAction | null {
     if (name === "computer" || name === "computer_toolset_20260801") {
       const actionType = String(input.action ?? "");
@@ -289,10 +312,11 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
       switch (actionType) {
         case "left_click":
           if (coord && coord.length >= 2) {
+            const pt = toGlobalDisplayPoint(coord[0], coord[1], display);
             return {
               type: "click",
-              x: Math.round(coord[0]),
-              y: Math.round(coord[1]),
+              x: pt.x,
+              y: pt.y,
               button: "left",
               clicks: 1,
               speed,
@@ -301,10 +325,11 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
           break;
         case "double_click":
           if (coord && coord.length >= 2) {
+            const pt = toGlobalDisplayPoint(coord[0], coord[1], display);
             return {
               type: "click",
-              x: Math.round(coord[0]),
-              y: Math.round(coord[1]),
+              x: pt.x,
+              y: pt.y,
               button: "left",
               clicks: 2,
               speed,
@@ -313,10 +338,11 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
           break;
         case "right_click":
           if (coord && coord.length >= 2) {
+            const pt = toGlobalDisplayPoint(coord[0], coord[1], display);
             return {
               type: "click",
-              x: Math.round(coord[0]),
-              y: Math.round(coord[1]),
+              x: pt.x,
+              y: pt.y,
               button: "right",
               clicks: 1,
               speed,
@@ -325,17 +351,20 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
           break;
         case "mouse_move":
           if (coord && coord.length >= 2) {
-            return { type: "move", x: Math.round(coord[0]), y: Math.round(coord[1]), speed };
+            const pt = toGlobalDisplayPoint(coord[0], coord[1], display);
+            return { type: "move", x: pt.x, y: pt.y, speed };
           }
           break;
         case "left_click_drag":
           if (startCoord && coord && startCoord.length >= 2 && coord.length >= 2) {
+            const from = toGlobalDisplayPoint(startCoord[0], startCoord[1], display);
+            const to = toGlobalDisplayPoint(coord[0], coord[1], display);
             return {
               type: "drag",
-              fromX: Math.round(startCoord[0]),
-              fromY: Math.round(startCoord[1]),
-              toX: Math.round(coord[0]),
-              toY: Math.round(coord[1]),
+              fromX: from.x,
+              fromY: from.y,
+              toX: to.x,
+              toY: to.y,
               speed,
             };
           }
@@ -357,6 +386,7 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
           break;
         case "scroll":
           if (coord && coord.length >= 2) {
+            const pt = toGlobalDisplayPoint(coord[0], coord[1], display);
             const deltaY =
               typeof input.delta_y === "number"
                 ? input.delta_y
@@ -365,8 +395,8 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
                   : Math.abs(Number(input.scroll_amount ?? 3) * 100);
             return {
               type: "scroll",
-              x: Math.round(coord[0]),
-              y: Math.round(coord[1]),
+              x: pt.x,
+              y: pt.y,
               deltaX: Number(input.delta_x ?? 0),
               deltaY,
             };
@@ -389,10 +419,11 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
         if (parsed.success) return parsed.data;
       }
       if (actionType === "click" && typeof input.x === "number" && typeof input.y === "number") {
+        const pt = toGlobalDisplayPoint(input.x, input.y, display);
         return {
           type: "click",
-          x: Math.round(input.x),
-          y: Math.round(input.y),
+          x: pt.x,
+          y: pt.y,
           button: "left",
           clicks: 1,
           speed,
@@ -483,7 +514,12 @@ export class ClaudeComputerUsePlannerProvider implements PlannerProvider {
 
     for (const block of json.content ?? []) {
       if (block.type === "tool_use" && block.name && block.input) {
-        const mapped = this.mapToolUseToAction(block.name, block.input, speed);
+        const mapped = this.mapToolUseToAction(
+          block.name,
+          block.input,
+          speed,
+          input.snapshot.display,
+        );
         if (mapped) {
           actions.push(mapped);
           if (actions.length >= maxActions) break;
@@ -1452,8 +1488,8 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
       return finish([
         {
           type: "scroll",
-          x: Math.round(snapshot.display.widthPoints / 2),
-          y: Math.round(snapshot.display.heightPoints / 2),
+          x: Math.round(snapshot.display.frame.x + snapshot.display.widthPoints / 2),
+          y: Math.round(snapshot.display.frame.y + snapshot.display.heightPoints / 2),
           deltaX: dir === "left" ? -300 : dir === "right" ? 300 : 0,
           deltaY: dir === "up" ? -300 : dir === "down" ? 300 : 0,
         },

@@ -23,6 +23,7 @@ import {
   LocalDeterministicPlannerProvider,
   PlannerProviderRouter,
   scaleGeminiNormalizedPoint,
+  toGlobalDisplayPoint,
 } from "../src/providers/planner.js";
 
 function makeSnapshot(withImage = true): ScreenSnapshot {
@@ -573,5 +574,19 @@ describe("Planner Providers & OpenAI SIWC", () => {
 
     cm.update({ keys: { ANTHROPIC_API_KEY: "" } });
     expect(router.hasExternalPlanner()).toBe(false);
+  });
+
+  it("toGlobalDisplayPoint offsets secondary-display local coordinates into global macOS coordinates", () => {
+    const secondDisplay = {
+      id: "ext-2",
+      widthPoints: 1920,
+      heightPoints: 1080,
+      scaleFactor: 2,
+      frame: { x: 1512, y: 0, width: 1920, height: 1080 },
+      isCursorScreen: false,
+    };
+    expect(toGlobalDisplayPoint(240, 80, secondDisplay)).toEqual({ x: 1752, y: 80 });
+    // Already-global coordinates on display 2 stay untouched
+    expect(toGlobalDisplayPoint(2100, 80, secondDisplay)).toEqual({ x: 2100, y: 80 });
   });
 });
