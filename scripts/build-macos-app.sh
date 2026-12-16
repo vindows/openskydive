@@ -30,14 +30,20 @@ pick_signing_identity() {
     return 0
   fi
 
-  # 3. Reuse an existing Apple Development certificate if available in login Keychain
-  local apple_dev_sha
-  apple_dev_sha="$(
+  # 3. Reuse an existing Apple-issued certificate (Developer ID Application or Apple Development) if available
+  local apple_cert_sha
+  apple_cert_sha="$(
     security find-identity -v -p codesigning 2>/dev/null \
-      | awk '/Apple Development:/ {print $2; exit}'
+      | awk '/Developer ID Application:/ {print $2; exit}'
   )"
-  if [[ -n "$apple_dev_sha" ]]; then
-    echo "$apple_dev_sha"
+  if [[ -z "$apple_cert_sha" ]]; then
+    apple_cert_sha="$(
+      security find-identity -v -p codesigning 2>/dev/null \
+        | awk '/Apple Development:/ {print $2; exit}'
+    )"
+  fi
+  if [[ -n "$apple_cert_sha" ]]; then
+    echo "$apple_cert_sha"
     return 0
   fi
 
@@ -63,13 +69,19 @@ keyUsage = digitalSignature
 extendedKeyUsage = codeSigning
 EOF
 
-  openssl req -x509 -newkey rsa:2048 -nodes \
+  # Prefer macOS system LibreSSL so Homebrew OpenSSL 3/4 PBES2 defaults don't break `security import`
+  local openssl_bin="/usr/bin/openssl"
+  if [[ ! -x "$openssl_bin" ]]; then
+    openssl_bin="openssl"
+  fi
+
+  "$openssl_bin" req -x509 -newkey rsa:2048 -nodes \
     -keyout "$tmpdir/key.pem" \
     -out "$tmpdir/cert.pem" \
     -days 3650 \
     -config "$tmpdir/cert.cfg" >/dev/null 2>&1
 
-  openssl pkcs12 -export \
+  "$openssl_bin" pkcs12 -export \
     -out "$tmpdir/identity.p12" \
     -inkey "$tmpdir/key.pem" \
     -in "$tmpdir/cert.pem" \
@@ -145,7 +157,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
+  <string>14.2</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
@@ -154,21 +166,34 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <string>OpenSkydive uses your microphone for voice commands and barge-in control.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>OpenSkydive uses on-device speech recognition to transcribe your voice commands.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>OpenSkydive sends Apple Events to inspect windows and execute optional AppleScript automations when instructed.</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>OpenSkydive captures your active screen to understand context and assist with desktop actions.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
 </dict>
 </plist>
 EOF
 
 SIGN_IDENTITY="$(pick_signing_identity)"
+ENTITLEMENTS_PATH="$MACOS_DIR/Resources/OpenSkydive.entitlements"
+CODESIGN_ARGS=(--force --deep --identifier "$BUNDLE_ID")
+if [[ -f "$ENTITLEMENTS_PATH" ]]; then
+  CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_PATH")
+fi
+
 echo "==> Signing $APP_BUNDLE with identity: $SIGN_IDENTITY"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   echo "    WARNING: Falling back to ad-hoc signing; macOS TCC permissions may reset on rebuild." >&2
-  codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+  codesign "${CODESIGN_ARGS[@]}" --sign - "$APP_BUNDLE"
 else
   # Stable Designated Requirement tied to certificate + bundle identifier (NOT per-build CDHash)
   # so Screen Recording, Accessibility, and Input Monitoring survive every future rebuild.
-  codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+  codesign "${CODESIGN_ARGS[@]}" --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 fi
 
 echo "==> Verifying signature"
