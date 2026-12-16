@@ -10,7 +10,8 @@ import {
 } from "@openskydive/protocol";
 import type { ConfigManager } from "../config.js";
 import type { LocalEscalationController } from "../engine/local-escalation.js";
-import { matchBestAxNode, scoreAxLabelMatch } from "../engine/tier0.js";
+import { isInformationalQuestion, matchBestAxNode, scoreAxLabelMatch } from "../engine/tier0.js";
+import type { DebugTelemetryCollector } from "../telemetry/debug-telemetry.js";
 import { LocalMlxHttpError, type FetchLike } from "./decision.js";
 import type { OpenAISiwcClient } from "./openai-siwc.js";
 
@@ -20,6 +21,7 @@ export interface PlannerInput {
   previousSteps?: TelemetryStep[];
   maxActions?: number;
   sessionId?: string;
+  turnId?: number;
   cursorSpeed?: CursorSpeed;
   signal?: AbortSignal;
   externalErrors?: string[];
@@ -46,13 +48,21 @@ export interface PlannerProvider {
 
 const DEFAULT_USER_AGENT = "openskydive/0.1";
 
-const PLANNER_SYSTEM_PROMPT = `You are OpenSkydive's fast desktop GUI action planner.
+const PLANNER_SYSTEM_PROMPT = `You are OpenSkydive's fast desktop GUI assistant and action planner.
 Given a user instruction, active app/window metadata, accessibility nodes (with pixel bounds), optional screenshot, and recent executed steps:
 Return ONLY a JSON object with the shape:
 {"actions": [...], "done": false}
-Emit a short optimistic batch of 2 to 5 concrete desktop actions when safe and predictable, or fewer if confirmation or observation is required.
-Valid action types: click, move, drag, scroll, type, hotkey, focus_app, open_url, shell, applescript, wait, speak, done.
-When the user's goal is already complete, return {"actions": [{"type": "done", "summary": "..."}]}.`;
+Action schemas (use exact field names):
+- {"type": "click", "x": 100, "y": 200, "button": "left", "clicks": 1}
+- {"type": "type", "text": "hello", "submit": false}
+- {"type": "hotkey", "keys": ["Meta", "c"]}
+- {"type": "scroll", "x": 500, "y": 400, "deltaX": 0, "deltaY": -300}
+- {"type": "focus_app", "appName": "Reminders"}
+- {"type": "open_url", "url": "https://example.com"}
+- {"type": "speak", "text": "concise spoken answer"}
+- {"type": "done", "summary": "concise summary"}
+IMPORTANT: If the user asks a visual or informational question (e.g. "what do you see on the screen?", "describe this", "read this"), DO NOT click or interact with the UI — return {"actions": [{"type": "speak", "text": "..."}, {"type": "done", "summary": "..."}]}.
+Otherwise emit a short batch of 1 to 5 concrete desktop actions when safe and predictable, or return {"actions": [{"type": "done", "summary": "..."}]} when the goal is already complete.`;
 
 function formatPlannerPrompt(input: PlannerInput): string {
   const s = input.snapshot;
@@ -105,7 +115,30 @@ export function parseValidatedActions(rawActions: unknown, maxActions = 5): Agen
   if (!Array.isArray(rawActions)) return [];
   const valid: AgentAction[] = [];
   for (const item of rawActions) {
-    const parsed = ActionSchema.safeParse(item);
+    let normalized = item;
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      if (obj.type === "speak" && typeof obj.text !== "string") {
+        const text =
+          typeof obj.message === "string"
+            ? obj.message
+            : typeof obj.content === "string"
+              ? obj.content
+              : typeof obj.summary === "string"
+                ? obj.summary
+                : undefined;
+        if (text) normalized = { ...obj, text };
+      } else if (obj.type === "done" && typeof obj.summary !== "string") {
+        const summary =
+          typeof obj.text === "string"
+            ? obj.text
+            : typeof obj.message === "string"
+              ? obj.message
+              : undefined;
+        if (summary) normalized = { ...obj, summary };
+      }
+    }
+    const parsed = ActionSchema.safeParse(normalized);
     if (parsed.success) {
       valid.push(parsed.data);
       if (valid.length >= maxActions) break;
@@ -208,7 +241,7 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
     const body: Record<string, unknown> = {
       model: this.model,
       temperature: 0.1,
-      max_tokens: 1024,
+      max_tokens: 2048,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: PLANNER_SYSTEM_PROMPT },
@@ -1558,31 +1591,36 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
       ]);
     }
 
-    // 9. Click / generic target match
-    const clickTarget = trimmed
-      .replace(/^(?:please\s+)?(?:click|tap|press|select|hit|open|check)\s+(?:on\s+)?(?:the\s+)?/i, "")
-      .replace(/\s+(?:button|link|checkbox|tab|item)$/i, "")
-      .trim();
+    // 9. Click / generic target match (NEVER run on visual/informational questions or when a cloud AI failed on a non-click phrase)
+    const hasExplicitClickVerb =
+      /^(?:please\s+)?(?:click|tap|press|select|hit|open|check)\s+/i.test(trimmed);
+    const externalErrors = input.externalErrors ?? [];
+    if (!isInformationalQuestion(trimmed) && (hasExplicitClickVerb || (externalErrors.length === 0 && trimmed.split(/\s+/).length <= 4))) {
+      const clickTarget = trimmed
+        .replace(/^(?:please\s+)?(?:click|tap|press|select|hit|open|check)\s+(?:on\s+)?(?:the\s+)?/i, "")
+        .replace(/\s+(?:button|link|checkbox|tab|item)$/i, "")
+        .trim();
 
-    if (clickTarget && nodes.length > 0) {
-      const best = matchBestAxNode(clickTarget, nodes);
-      if (best) {
-        if (stepAlreadyExecuted(previousSteps, (a) => a.type === "click" && a.axNodeId === best.node.id)) {
-          return finish([{ type: "done", summary: `Clicked ${best.node.title || clickTarget}` }]);
+      if (clickTarget && nodes.length > 0) {
+        const best = matchBestAxNode(clickTarget, nodes);
+        if (best && (hasExplicitClickVerb || best.score >= 0.85)) {
+          if (stepAlreadyExecuted(previousSteps, (a) => a.type === "click" && a.axNodeId === best.node.id)) {
+            return finish([{ type: "done", summary: `Clicked ${best.node.title || clickTarget}` }]);
+          }
+          const pt = centerOf(best.node);
+          return finish([
+            {
+              type: "click",
+              x: pt.x,
+              y: pt.y,
+              button: "left",
+              clicks: 1,
+              axNodeId: best.node.id,
+              label: best.node.title || clickTarget,
+              speed,
+            },
+          ]);
         }
-        const pt = centerOf(best.node);
-        return finish([
-          {
-            type: "click",
-            x: pt.x,
-            y: pt.y,
-            button: "left",
-            clicks: 1,
-            axNodeId: best.node.id,
-            label: best.node.title || clickTarget,
-            speed,
-          },
-        ]);
       }
     }
 
@@ -1595,7 +1633,6 @@ export class LocalDeterministicPlannerProvider implements PlannerProvider {
       ]);
     }
 
-    const externalErrors = input.externalErrors ?? [];
     const noTargetMessage =
       externalErrors.length > 0
         ? `Cloud AI provider error (${externalErrors[0]}), and no local UI target matched "${trimmed}" in ${snapshot.activeAppName || "the active window"}.`
@@ -1741,6 +1778,7 @@ export class LocalMlxPlannerProvider implements PlannerProvider {
 export class PlannerProviderRouter {
   private readonly configManager: ConfigManager;
   private readonly escalationController?: LocalEscalationController;
+  private readonly debugTelemetry?: DebugTelemetryCollector;
   private readonly localMlx: LocalMlxPlannerProvider;
   private readonly opencodeDeepSeek: DeepSeekPlannerProvider;
   private readonly directDeepSeek: DeepSeekPlannerProvider;
@@ -1755,9 +1793,11 @@ export class PlannerProviderRouter {
     siwcClient: OpenAISiwcClient,
     fetchFn: FetchLike = fetch,
     escalationController?: LocalEscalationController,
+    debugTelemetry?: DebugTelemetryCollector,
   ) {
     this.configManager = configManager;
     this.escalationController = escalationController;
+    this.debugTelemetry = debugTelemetry;
     this.localMlx = new LocalMlxPlannerProvider({
       getBaseUrl: () => this.configManager.getSecrets().LOCAL_MLX_URL,
       isEnabled: () => {
@@ -1857,7 +1897,24 @@ export class PlannerProviderRouter {
         );
       }
       try {
+        const providerStart = performance.now();
         const result = await provider.plan(input);
+        const providerDuration = Math.max(1, Math.round(performance.now() - providerStart));
+        this.debugTelemetry?.record({
+          kind: "provider.http",
+          name: provider.name,
+          status: result.actions.length > 0 ? "ok" : "warn",
+          turnId: input.turnId,
+          durationMs: providerDuration,
+          attributes: {
+            provider: provider.name,
+            model: result.model,
+            actionCount: result.actions.length,
+            actionTypes: result.actions.map((a) => a.type),
+            rawTextSnippet: result.rawText?.slice(0, 320),
+          },
+          error: result.actions.length === 0 ? "Provider returned 0 valid actions" : undefined,
+        });
         if (provider.name === "local-mlx" && this.escalationController) {
           if (
             result.confidence !== undefined &&
@@ -1884,11 +1941,27 @@ export class PlannerProviderRouter {
         if (result.actions.length > 0) {
           return result;
         }
+        const emptyReason = `${provider.name} returned no valid actions`;
+        externalErrors.push(emptyReason);
+        console.warn(`[openskydive:planner] ${emptyReason}`, result.rawText?.slice(0, 200) ?? "");
       } catch (err) {
         if (input.signal?.aborted) {
           throw err;
         }
         const reason = err instanceof Error ? err.message : String(err);
+        const httpMatch = reason.match(/HTTP\s+(\d{3})/);
+        this.debugTelemetry?.record({
+          kind: "provider.http",
+          name: provider.name,
+          status: "error",
+          turnId: input.turnId,
+          attributes: {
+            provider: provider.name,
+            model: provider.model,
+            httpStatus: httpMatch ? Number.parseInt(httpMatch[1], 10) : undefined,
+          },
+          error: reason,
+        });
         if (provider.name === "local-mlx" && this.escalationController) {
           const fail = this.escalationController.recordLocalFailure(reason);
           if (!fail.escalated) {

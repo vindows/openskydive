@@ -55,14 +55,31 @@ function lookupKnownApp(rawName: string): { appName: string; bundleId: string } 
   const lower = rawName.trim().toLowerCase();
   if (KNOWN_APPS[lower]) return KNOWN_APPS[lower];
   const stripped = lower
-    .replace(/^(?:the|apple|mac|macos)\s+/i, "")
-    .replace(/\s+app$/i, "")
+    .replace(/^(?:(?:the|my|apple|mac|macos)\s+)+/i, "")
+    .replace(/\s+(?:app|application)$/i, "")
     .trim();
   return KNOWN_APPS[stripped];
 }
 
+export function isInformationalQuestion(instruction: string): boolean {
+  const trimmed = instruction.trim();
+  if (!trimmed) return false;
+  // Explicit action verbs win unless it's clearly asking about what's visible ("what do you see...", "can you tell me...")
+  const hasExplicitAction =
+    /\b(click|tap|press|open|launch|switch\s+to|focus|type|enter|write|send|delete|remove|scroll|close|quit|minimize|go\s+to|navigate|visit)\b/i.test(
+      trimmed,
+    );
+  if (hasExplicitAction) return false;
+
+  return (
+    /^(?:what|who|where|when|why|how|which|is\s+there|are\s+there|do\s+you\s+see|can\s+you\s+(?:see|tell|describe|explain|read|summarize)|could\s+you\s+(?:see|tell|describe|explain|read|summarize)|tell\s+me|describe|explain|summarize|read)\b/i.test(
+      trimmed,
+    ) || /\?$/.test(trimmed)
+  );
+}
+
 const MULTI_STEP_OR_PLANNING_REGEX =
-  /(?:^|[\s"'])\/canvas\b|\b(and\s+then|then\s+|multi-?step|canvas\s+shapes?|compose\s+(?:an?\s+)?(?:email|mail|message|reply)|draft\s+(?:an?\s+)?(?:email|mail|message|reply|note|post)|write\s+an?\s+(?:email|message|reply)|subject\b|body\b|add\s+(?:a\s+)?(?:task|todo|item)|create\s+(?:a\s+)?(?:task|todo|event)|type\s+.+\s+(?:into|in)\s+|enter\s+.+\s+(?:into|in)\s+|fill\s+|search\s+for\s+|find\s+and\s+|what\s+is|why\s+is|how\s+do|summarize|explain)\b/i;
+  /(?:^|[\s"'])\/canvas\b|\b(and\s+then|then\s+|multi-?step|canvas\s+shapes?|compose\s+(?:an?\s+)?(?:email|mail|message|reply)|draft\s+(?:an?\s+)?(?:email|mail|message|reply|note|post)|write\s+an?\s+(?:email|message|reply)|subject\b|body\b|add\s+(?:a\s+)?(?:task|todo|item)|create\s+(?:a\s+)?(?:task|todo|event)|type\s+.+\s+(?:into|in)\s+|enter\s+.+\s+(?:into|in)\s+|fill\s+|search\s+for\s+|find\s+and\s+|what\s+is|what\s+do\s+you\s+see|why\s+is|how\s+do|summarize|explain|describe)\b/i;
 
 const INTERACTIVE_ROLE_PATTERN =
   /(button|link|checkbox|radio|menu|tab|textfield|textarea|textbox|input|combobox|search|switch|toggle|listitem|cell|row)/i;
@@ -98,20 +115,48 @@ function levenshtein(a: string, b: string): number {
   return prev[b.length];
 }
 
+function hasWordBoundarySubstring(haystack: string, needle: string): boolean {
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(haystack);
+}
+
 export function scoreAxLabelMatch(query: string, candidate: string): number {
   const q = normalizeText(query);
   const c = normalizeText(candidate);
   if (!q || !c) return 0;
   if (q === c) return 1.0;
 
-  if (c.startsWith(q) || q.startsWith(c)) {
-    const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
+  // Never let a 1-character label (like "⌘N" -> "n") match a multi-character phrase by substring
+  if (c.length < 2 && q.length > 1) {
+    return 0;
+  }
+
+  const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
+
+  if (c.startsWith(q)) {
+    if (q.length < 2 && ratio < 0.5) return 0;
     return 0.85 + 0.12 * ratio;
   }
 
-  if (c.includes(q) || q.includes(c)) {
-    const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
-    return 0.76 + 0.16 * ratio;
+  if (q.startsWith(c)) {
+    if (c.length >= 3 && hasWordBoundarySubstring(q, c) && ratio >= 0.45) {
+      return 0.82 + 0.14 * ratio;
+    }
+    return 0.35 + 0.35 * ratio;
+  }
+
+  if (c.includes(q)) {
+    if (q.length >= 2 && (hasWordBoundarySubstring(c, q) || ratio >= 0.4)) {
+      return 0.76 + 0.16 * ratio;
+    }
+    return 0.35 + 0.35 * ratio;
+  }
+
+  if (q.includes(c)) {
+    if (c.length >= 3 && hasWordBoundarySubstring(q, c) && ratio >= 0.5) {
+      return 0.76 + 0.16 * ratio;
+    }
+    return 0.3 + 0.35 * ratio;
   }
 
   const qTokens = new Set(q.split(" "));
@@ -192,8 +237,20 @@ function matchOpenUrl(instruction: string): string | null {
   return null;
 }
 
+function stripConversationalPrefix(instruction: string): string {
+  return instruction
+    .trim()
+    .replace(
+      /^(?:(?:hey\s+(?:open\s*)?skydive|skydive|please|can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)\s*,?\s*)+/i,
+      "",
+    )
+    .replace(/\s+please[.!?]*$/i, "")
+    .trim();
+}
+
 function matchFocusApp(instruction: string, snapshot: ScreenSnapshot): AgentAction | null {
-  const explicitMatch = instruction.match(
+  const cleaned = stripConversationalPrefix(instruction);
+  const explicitMatch = cleaned.match(
     /^(?:switch\s+to|focus|activate|bring\s+up|go\s+to\s+app)\s+(.+?)$/i,
   );
   if (explicitMatch) {
@@ -207,7 +264,7 @@ function matchFocusApp(instruction: string, snapshot: ScreenSnapshot): AgentActi
     }
   }
 
-  const openMatch = instruction.match(/^(?:open|launch)\s+(.+?)$/i);
+  const openMatch = cleaned.match(/^(?:open|launch|start)\s+(.+?)$/i);
   if (openMatch) {
     const rawName = openMatch[1].trim().replace(/[.!?]+$/, "");
     const known = lookupKnownApp(rawName);
@@ -282,19 +339,20 @@ export function matchTier0(
   const trimmed = instruction.trim();
   if (!trimmed) return null;
 
-  // Defer multi-step, compound, or open-ended requests to Tier 1 / Tier 2
-  if (MULTI_STEP_OR_PLANNING_REGEX.test(trimmed)) {
+  // Defer pure questions, multi-step, compound, or open-ended requests to Tier 1 / Tier 2
+  if (isInformationalQuestion(trimmed) || MULTI_STEP_OR_PLANNING_REGEX.test(trimmed)) {
     return null;
   }
   if (/\band\b/i.test(trimmed) && trimmed.split(/\s+/).length > 4) {
     return null;
   }
 
-  const normalized = normalizeText(trimmed);
+  const cleaned = stripConversationalPrefix(trimmed);
+  const normalized = normalizeText(cleaned);
   const platform = options.platform ?? process.platform;
 
   // 1. Open URL
-  const url = matchOpenUrl(trimmed);
+  const url = matchOpenUrl(cleaned);
   if (url) {
     return {
       actions: [{ type: "open_url", url }],
@@ -305,7 +363,7 @@ export function matchTier0(
   }
 
   // 2. Focus App
-  const focusAction = matchFocusApp(trimmed, snapshot);
+  const focusAction = matchFocusApp(cleaned, snapshot);
   if (focusAction) {
     return {
       actions: [focusAction],
@@ -316,7 +374,7 @@ export function matchTier0(
   }
 
   // 3. Hotkeys (only if not explicitly asking to click a button named e.g. "Save")
-  if (!/^(?:click|tap|press\s+the|select|check|uncheck|toggle)\s+/i.test(trimmed)) {
+  if (!/^(?:click|tap|press\s+the|select|check|uncheck|toggle)\s+/i.test(cleaned)) {
     const hotkeyAction = matchHotkey(normalized, platform);
     if (hotkeyAction) {
       return {
@@ -329,7 +387,7 @@ export function matchTier0(
   }
 
   // 4. Direct AX node click/toggle/select
-  const clickMatch = trimmed.match(
+  const clickMatch = cleaned.match(
     /^(?:click|tap|press|select|check|uncheck|toggle|open|hit)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+(?:button|link|checkbox|tab|field|input|item|menu))?$/i,
   );
   const targetPhrase = clickMatch ? clickMatch[1].trim().replace(/^["']|["']$/g, "") : null;

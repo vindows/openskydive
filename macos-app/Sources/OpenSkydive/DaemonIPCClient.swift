@@ -43,6 +43,21 @@ private struct SecretsConfigSyncPayload: Encodable, Sendable {
     let keys: [String: String]
 }
 
+private struct DebugTelemetryTogglePayload: Encodable, Sendable {
+    let debugTelemetryEnabled: Bool
+}
+
+private struct TelemetryIngestPayload: Encodable, Sendable {
+    let source: String
+    let kind: String
+    let name: String
+    let status: String
+    let turnId: Int?
+    let durationMs: Double?
+    let attributes: [String: String]
+    let error: String?
+}
+
 private struct LocalStatusResponse: Decodable, Sendable {
     struct SidecarInfo: Decodable, Sendable {
         let ok: Bool?
@@ -198,6 +213,7 @@ public final class DaemonIPCClient: ObservableObject {
     @Published public var localHitsCount: Int = 0
     @Published public var escalationsCount: Int = 0
     @Published public var macroHitsCount: Int = 0
+    @Published public var debugTelemetryEnabled: Bool = true
     @Published public var lastTurnSummary: String?
     @Published public var isManagedDaemonRunning: Bool = false
     @Published public var liveCursorPosition: CGPoint?
@@ -466,6 +482,74 @@ public final class DaemonIPCClient: ObservableObject {
         lastTurnSummary = nil
     }
 
+    public func setDebugTelemetryEnabled(_ enabled: Bool) {
+        debugTelemetryEnabled = enabled
+        guard let endpoint = Self.daemonHTTPURL(from: daemonURLString, path: "/api/config"),
+              let body = try? encoder.encode(DebugTelemetryTogglePayload(debugTelemetryEnabled: enabled))
+        else {
+            return
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 4
+        request.httpBody = body
+        Task {
+            _ = try? await session.data(for: request)
+        }
+    }
+
+    public func wipeDebugTelemetryAsync() async -> Bool {
+        guard let endpoint = Self.daemonHTTPURL(from: daemonURLString, path: "/api/telemetry/traces") else {
+            return false
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 4
+        do {
+            let (_, response) = try await session.data(for: request)
+            return (response as? HTTPURLResponse).map { (200 ..< 300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
+    }
+
+    public func emitDebugTelemetry(
+        kind: String,
+        name: String,
+        status: String = "ok",
+        turnId: Int? = nil,
+        durationMs: Double? = nil,
+        attributes: [String: String] = [:],
+        error: String? = nil
+    ) {
+        guard debugTelemetryEnabled else { return }
+        guard let endpoint = Self.daemonHTTPURL(from: daemonURLString, path: "/api/telemetry/ingest"),
+              let body = try? encoder.encode(
+                TelemetryIngestPayload(
+                    source: "macos",
+                    kind: kind,
+                    name: name,
+                    status: status,
+                    turnId: turnId,
+                    durationMs: durationMs,
+                    attributes: attributes,
+                    error: error
+                )
+              )
+        else {
+            return
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 3
+        request.httpBody = body
+        Task {
+            _ = try? await session.data(for: request)
+        }
+    }
+
     private func postDaemonSecretsPatch(_ keys: [String: String]) {
         Task {
             _ = await postDaemonSecretsPatchAsync(keys)
@@ -490,11 +574,25 @@ public final class DaemonIPCClient: ObservableObject {
             guard let http = response as? HTTPURLResponse else {
                 return (false, "No HTTP response from daemon")
             }
+            let keyNames = keys.keys.sorted().joined(separator: ",")
             if (200 ..< 300).contains(http.statusCode) {
+                emitDebugTelemetry(
+                    kind: "macos.keychain_sync",
+                    name: "sync_ok",
+                    attributes: ["keys": keyNames]
+                )
                 return (true, nil)
             }
             let detail = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return (false, "HTTP \(http.statusCode)\(detail.isEmpty ? "" : ": \(detail.prefix(140))")")
+            let errMsg = "HTTP \(http.statusCode)\(detail.isEmpty ? "" : ": \(detail.prefix(140))")"
+            emitDebugTelemetry(
+                kind: "macos.keychain_sync",
+                name: "sync_failed",
+                status: "error",
+                attributes: ["keys": keyNames],
+                error: errMsg
+            )
+            return (false, errMsg)
         } catch {
             return (false, error.localizedDescription)
         }
@@ -706,6 +804,16 @@ public final class DaemonIPCClient: ObservableObject {
             }
             syncKeychainSecretsToDaemon()
             refreshLocalStatus()
+            emitDebugTelemetry(
+                kind: "macos.permissions",
+                name: "socket_connected",
+                attributes: [
+                    "screenRecording": ScreenCaptureEngine.hasScreenCapturePermission() ? "granted" : "missing",
+                    "accessibility": AXTreeCollector.isAccessibilityTrusted(prompt: false) ? "granted" : "missing",
+                    "inputMonitoring": CGPreflightListenEventAccess() ? "granted" : "missing",
+                    "keychainKeyNames": secretsStore.daemonEnvironmentVariables().keys.sorted().joined(separator: ",")
+                ]
+            )
         }
     }
 
@@ -873,6 +981,25 @@ public final class DaemonIPCClient: ObservableObject {
             let snapshot = await self.captureCurrentSnapshot(includeImage: true)
             if let snapshot {
                 self.actuator.updateAXNodes(snapshot.axNodes)
+                self.emitDebugTelemetry(
+                    kind: "macos.capture",
+                    name: "submit_instruction_snapshot",
+                    attributes: [
+                        "source": source.rawValue,
+                        "activeApp": snapshot.activeAppName,
+                        "bundleId": snapshot.activeAppBundleId,
+                        "displayId": snapshot.display.id,
+                        "axNodes": "\(snapshot.axNodes.count)",
+                        "hasImage": (snapshot.imageBase64?.isEmpty == false) ? "true" : "false"
+                    ]
+                )
+            } else {
+                self.emitDebugTelemetry(
+                    kind: "macos.capture",
+                    name: "submit_instruction_snapshot_nil",
+                    status: "warn",
+                    attributes: ["source": source.rawValue]
+                )
             }
             self.send(.submitInstruction(text: text, source: source, snapshot: snapshot, maxSteps: maxSteps))
         }
@@ -1318,7 +1445,15 @@ public final class DaemonIPCClient: ObservableObject {
                 }
 
                 do {
+                    let hidStart = Date()
                     try await self.actuator.execute(action: action, defaultSpeed: self.cursorSpeed)
+                    self.emitDebugTelemetry(
+                        kind: "macos.hid",
+                        name: action.humanSummary,
+                        turnId: turnId,
+                        durationMs: Date().timeIntervalSince(hidStart) * 1000.0,
+                        attributes: ["actionIndex": "\(index)"]
+                    )
                     let snapshotAfter: ScreenSnapshot?
                     if let streamEngine = self.streamCaptureEngine, streamEngine.isStreaming {
                         snapshotAfter = await streamEngine.waitForSettledSnapshot(timeoutMs: 420)
@@ -1348,8 +1483,24 @@ public final class DaemonIPCClient: ObservableObject {
                     } ?? Task.isCancelled
 
                     if isAborted {
+                        self.emitDebugTelemetry(
+                            kind: "macos.takeover",
+                            name: "action_aborted",
+                            status: "warn",
+                            turnId: turnId,
+                            attributes: ["action": action.humanSummary]
+                        )
                         return
                     }
+
+                    self.emitDebugTelemetry(
+                        kind: "macos.hid",
+                        name: action.humanSummary,
+                        status: "error",
+                        turnId: turnId,
+                        attributes: ["actionIndex": "\(index)"],
+                        error: error.localizedDescription
+                    )
 
                     let snapshotAfter = try? await self.captureEngine.captureSnapshot(includeImage: true)
                     if let snapshotAfter {

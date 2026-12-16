@@ -12,6 +12,7 @@ import type {
 import type { ConfigManager } from "../config.js";
 import type { DecisionProviderRouter } from "../providers/decision.js";
 import type { PlannerProviderRouter } from "../providers/planner.js";
+import type { DebugTelemetryCollector } from "../telemetry/debug-telemetry.js";
 import { AnnotationManager } from "./annotations.js";
 import { FrameStreamEngine } from "./frame-stream.js";
 import {
@@ -26,7 +27,7 @@ import {
   findTargetAxNode,
   verifyTargetUnchanged,
 } from "./safety.js";
-import { matchTier0 } from "./tier0.js";
+import { isInformationalQuestion, matchTier0 } from "./tier0.js";
 
 export type DaemonState =
   | "idle"
@@ -96,6 +97,7 @@ export interface OrchestratorOptions {
   annotationManager?: AnnotationManager;
   macroCompiler?: MacroCompiler;
   localEscalation?: LocalEscalationController;
+  debugTelemetry?: DebugTelemetryCollector;
   actionExecutor?: ActionExecutor;
   onEvent?: (message: DaemonToClientMessage) => void;
   maxTelemetryHistory?: number;
@@ -151,6 +153,7 @@ export class Orchestrator {
   private readonly annotationManager: AnnotationManager;
   private readonly macroCompiler: MacroCompiler;
   private readonly localEscalation: LocalEscalationController;
+  private readonly debugTelemetry?: DebugTelemetryCollector;
   private actionExecutor: ActionExecutor;
   private readonly listeners = new Set<(message: DaemonToClientMessage) => void>();
   private readonly maxTelemetryHistory: number;
@@ -187,6 +190,7 @@ export class Orchestrator {
           this.configManager.update({ localModelsEnabled: enabled });
         },
       });
+    this.debugTelemetry = options.debugTelemetry;
     this.actionExecutor =
       options.actionExecutor ??
       (async () => ({
@@ -519,6 +523,27 @@ export class Orchestrator {
     this.emit({ type: "turn_started", turnId, instruction: input.text });
     this.setState("thinking", `Planning: ${input.text}`, turnId);
 
+    const startSnap = this.latestSnapshot;
+    const publicCfg = this.configManager.getPublicConfig();
+    this.debugTelemetry?.record({
+      kind: "turn.start",
+      name: "submitInstruction",
+      turnId,
+      attributes: {
+        instruction: input.text,
+        source,
+        activeAppName: startSnap?.activeAppName,
+        activeAppBundleId: startSnap?.activeAppBundleId,
+        activeWindowTitle: startSnap?.activeWindowTitle,
+        activeUrl: startSnap?.activeUrl,
+        axNodeCount: startSnap?.axNodes.length ?? 0,
+        hasScreenshot: Boolean(startSnap?.imageBase64),
+        configuredProviders: Object.entries(publicCfg.providers)
+          .filter(([, v]) => v.configured)
+          .map(([k]) => k),
+      },
+    });
+
     const turnSteps: TelemetryStep[] = [];
     let stepIndex = 0;
     let finalStatus: "completed" | "aborted" | "failed" = "completed";
@@ -619,6 +644,19 @@ export class Orchestrator {
           const tier0 = matchTier0(input.text, currentSnapshot, {
             cursorSpeed: config.cursorSpeed,
           });
+          this.debugTelemetry?.record({
+            kind: "tier0.evaluate",
+            name: tier0 ? `hit:${tier0.rule}` : "miss",
+            turnId,
+            durationMs: tier0?.latencyMs ?? 0,
+            attributes: {
+              matched: Boolean(tier0),
+              rule: tier0?.rule,
+              matchedNodeId: tier0?.matchedNode?.id,
+              matchedNodeTitle: tier0?.matchedNode?.title,
+              actionTypes: tier0?.actions.map((a) => a.type) ?? [],
+            },
+          });
           if (tier0 && tier0.actions.length > 0) {
             batchTier = "tier0_deterministic";
             batchProvider = "tier0";
@@ -637,6 +675,20 @@ export class Orchestrator {
             previousAction: turnSteps[turnSteps.length - 1]?.action,
             sessionId: `turn-${turnId}`,
             signal,
+          });
+          this.debugTelemetry?.record({
+            kind: "tier1.reflex",
+            name: reflex.provider,
+            turnId,
+            durationMs: reflex.latencyMs,
+            attributes: {
+              provider: reflex.provider,
+              recommendedTier: reflex.recommendedTier,
+              selectedAxNodeId: reflex.selectedAxNodeId,
+              selectedAxConfidence: reflex.selectedAxConfidence,
+              needsConfirmation: reflex.needsConfirmation,
+              loopCount,
+            },
           });
 
           if (signal.aborted) {
@@ -693,6 +745,7 @@ export class Orchestrator {
             ];
           } else if (
             loopCount === 1 &&
+            !isInformationalQuestion(input.text) &&
             reflex.recommendedTier === "ax_direct_click" &&
             reflex.selectedAxNodeId &&
             (reflex.selectedAxConfidence ?? 0) >= this.localEscalation.getConfidenceThreshold()
@@ -727,8 +780,24 @@ export class Orchestrator {
             previousSteps: turnSteps,
             maxActions: Math.min(config.maxBatchSize, maxSteps - stepIndex),
             sessionId: `turn-${turnId}`,
+            turnId,
             cursorSpeed: config.cursorSpeed,
             signal,
+          });
+          this.debugTelemetry?.record({
+            kind: "tier2.plan",
+            name: planResult.provider,
+            turnId,
+            durationMs: planResult.latencyMs,
+            attributes: {
+              provider: planResult.provider,
+              model: planResult.model,
+              tier: planResult.tier,
+              actionCount: planResult.actions.length,
+              actionTypes: planResult.actions.map((a) => a.type),
+              costUsdEstimate: planResult.costUsdEstimate,
+              loopCount,
+            },
           });
 
           if (signal.aborted) {
@@ -1090,6 +1159,21 @@ export class Orchestrator {
           };
           turnSteps.push(step);
           this.recordTelemetry(step);
+          this.debugTelemetry?.record({
+            kind: "action.execute",
+            name: action.type,
+            status: execResult.ok ? "ok" : "error",
+            turnId,
+            durationMs: Math.max(0, Math.round(performance.now() - actionStart)),
+            attributes: {
+              actionType: action.type,
+              tier: batchTier,
+              provider: batchProvider,
+              summary: summarizeActionForChecklist(action),
+              wasConfirmed,
+            },
+            error: execResult.ok ? undefined : execResult.error ?? "Action execution failed",
+          });
 
           if (execResult.snapshotAfter) {
             this.updateSnapshot(execResult.snapshotAfter);
@@ -1208,6 +1292,20 @@ export class Orchestrator {
           .length,
       };
       this.recordTurn(completedRecord);
+      this.debugTelemetry?.record({
+        kind: "turn.end",
+        name: finalStatus,
+        status: finalStatus === "failed" ? "error" : finalStatus === "aborted" ? "warn" : "ok",
+        turnId,
+        durationMs: totalLatencyMs,
+        attributes: {
+          status: finalStatus,
+          summary: finalSummary,
+          stepsExecuted: completedRecord.stepsExecuted,
+          totalSteps: turnSteps.length,
+        },
+        error: finalStatus === "failed" ? finalSummary : undefined,
+      });
 
       const wasActiveTurn = this.activeTurnId === turnId;
       if (wasActiveTurn) {

@@ -504,6 +504,15 @@ private struct MenuBarSettingsView: View {
                     Toggle("Continuous screen stream", isOn: $ipcClient.continuousStreamingEnabled)
                         .font(.system(size: 11.5))
 
+                    Toggle(
+                        "Local debug telemetry (~/.openskydive/telemetry)",
+                        isOn: Binding(
+                            get: { ipcClient.debugTelemetryEnabled },
+                            set: { ipcClient.setDebugTelemetryEnabled($0) }
+                        )
+                    )
+                    .font(.system(size: 11.5))
+
                     HStack {
                         TextField("ws://127.0.0.1:4789/ws?role=actuator", text: $ipcClient.daemonURLString)
                             .textFieldStyle(.roundedBorder)
@@ -516,6 +525,13 @@ private struct MenuBarSettingsView: View {
                         Button("Open Web Inspector") {
                             if let url = URL(string: "http://127.0.0.1:4789") {
                                 NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                        Button("Wipe Traces") {
+                            Task { @MainActor in
+                                let ok = await ipcClient.wipeDebugTelemetryAsync()
+                                providerFeedback = ok ? "Wiped local debug traces." : "Failed to wipe traces."
                             }
                         }
                         .controlSize(.small)

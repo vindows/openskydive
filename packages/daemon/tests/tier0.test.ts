@@ -110,6 +110,34 @@ describe("Tier 0 deterministic fast-path", () => {
       appName: "Reminders",
       bundleId: "com.apple.reminders",
     });
+
+    const politeReminders = matchTier0("Can you open the Apple reminders app?", makeSnapshot());
+    expect(politeReminders).not.toBeNull();
+    expect(politeReminders?.rule).toBe("focus_app");
+    expect(politeReminders?.actions[0]).toEqual({
+      type: "focus_app",
+      appName: "Reminders",
+      bundleId: "com.apple.reminders",
+    });
+  });
+
+  it("never false-matches single-char shortcut badges like ⌘N against visual questions", () => {
+    const snap = makeSnapshot({
+      axNodes: [
+        {
+          id: "btn-new-chat",
+          role: "AXButton",
+          title: "",
+          description: "⌘N",
+          enabled: true,
+          focused: false,
+          bounds: { x: 40, y: 120, width: 160, height: 32 },
+          actions: ["AXPress"],
+          source: "ax",
+        },
+      ],
+    });
+    expect(matchTier0("What what do you see on the screen?", snap)).toBeNull();
   });
 
   it("handles URL opening and normalizes bare domains", () => {

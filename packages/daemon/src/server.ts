@@ -37,6 +37,12 @@ import {
 } from "./providers/decision.js";
 import { OpenAISiwcClient } from "./providers/openai-siwc.js";
 import { PlannerProviderRouter } from "./providers/planner.js";
+import {
+  DebugTelemetryCollector,
+  type TelemetryEventKind,
+  type TelemetrySource,
+  type TelemetrySpanStatus,
+} from "./telemetry/debug-telemetry.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -140,6 +146,8 @@ export interface CreateDaemonServerOptions {
   macroCompiler?: MacroCompiler;
   macroPersistPath?: string;
   localEscalation?: LocalEscalationController;
+  debugTelemetry?: DebugTelemetryCollector;
+  telemetryFilePath?: string | null;
 }
 
 export interface DaemonServerInstance {
@@ -156,6 +164,7 @@ export interface DaemonServerInstance {
   annotationManager: AnnotationManager;
   macroCompiler: MacroCompiler;
   localEscalation: LocalEscalationController;
+  debugTelemetry: DebugTelemetryCollector;
   claudeCliWorker: ClaudeCliWorker;
   siwcClient: OpenAISiwcClient;
   quotaClient: OpenCodeQuotaClient;
@@ -277,12 +286,26 @@ export async function createDaemonServer(
       },
     });
 
+  const debugTelemetry =
+    options.debugTelemetry ??
+    new DebugTelemetryCollector({
+      enabled: configManager.getConfig().debugTelemetryEnabled,
+      filePath:
+        options.telemetryFilePath !== undefined
+          ? options.telemetryFilePath
+          : requestedPort === 0
+            ? null
+            : undefined,
+      fetchFn,
+    });
+
   const decisionRouter = new DecisionProviderRouter(configManager, fetchFn, localEscalation);
   const plannerRouter = new PlannerProviderRouter(
     configManager,
     siwcClient,
     fetchFn,
     localEscalation,
+    debugTelemetry,
   );
 
   const clients = new Map<string, ConnectedClient>();
@@ -427,6 +450,7 @@ export async function createDaemonServer(
     annotationManager,
     macroCompiler,
     localEscalation,
+    debugTelemetry,
     actionExecutor: options.actionExecutor ?? wsActionExecutor,
     onEvent: (message) => {
       broadcast(message);
@@ -579,6 +603,24 @@ export async function createDaemonServer(
         ) {
           siwcClient.setTokens(null);
         }
+        if (
+          body &&
+          typeof body === "object" &&
+          "debugTelemetryEnabled" in (body as Record<string, unknown>)
+        ) {
+          debugTelemetry.setEnabled(updated.debugTelemetryEnabled);
+        }
+        debugTelemetry.record({
+          kind: "config.sync",
+          name: "POST /api/config",
+          attributes: {
+            configuredProviders: Object.entries(updated.providers)
+              .filter(([, v]) => v.configured)
+              .map(([k]) => k),
+            localModelsEnabled: updated.localModelsEnabled,
+            debugTelemetryEnabled: updated.debugTelemetryEnabled,
+          },
+        });
         sendJson(res, 200, updated);
       } catch (err) {
         sendJson(res, 400, {
@@ -674,6 +716,94 @@ export async function createDaemonServer(
     if (method === "GET" && pathname === "/api/opencode/usage") {
       const usage = await quotaClient.getUsage();
       sendJson(res, usage.ok ? 200 : 200, usage);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/telemetry/traces") {
+      const limitParam = reqUrl.searchParams.get("limit");
+      const turnIdParam = reqUrl.searchParams.get("turnId");
+      const kindParam = reqUrl.searchParams.get("kind") ?? undefined;
+      const sourceParam = reqUrl.searchParams.get("source") as TelemetrySource | null;
+      const statusParam = reqUrl.searchParams.get("status") as TelemetrySpanStatus | null;
+
+      const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+      const parsedTurnId = turnIdParam ? Number.parseInt(turnIdParam, 10) : undefined;
+      const events = debugTelemetry.getEvents({
+        limit: Number.isFinite(parsedLimit) ? parsedLimit : 100,
+        turnId: parsedTurnId !== undefined && Number.isFinite(parsedTurnId) ? parsedTurnId : undefined,
+        kind: kindParam,
+        source:
+          sourceParam === "daemon" || sourceParam === "macos" || sourceParam === "web"
+            ? sourceParam
+            : undefined,
+        status:
+          statusParam === "ok" || statusParam === "error" || statusParam === "warn"
+            ? statusParam
+            : undefined,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        enabled: debugTelemetry.isEnabled(),
+        traceFile: debugTelemetry.getTraceFilePath(),
+        count: events.length,
+        events,
+      });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/telemetry/summary") {
+      const turnsParam = reqUrl.searchParams.get("turns");
+      const parsedTurns = turnsParam ? Number.parseInt(turnsParam, 10) : 12;
+      sendJson(res, 200, {
+        ok: true,
+        providers: configManager.getPublicConfig().providers,
+        ...debugTelemetry.getSummary(Number.isFinite(parsedTurns) ? parsedTurns : 12),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/telemetry/ingest") {
+      try {
+        const body = await readJsonBody(req);
+        const IngestEventSchema = z.object({
+          source: z.enum(["daemon", "macos", "web"]).default("macos"),
+          kind: z.string().min(1).default("custom"),
+          name: z.string().min(1),
+          status: z.enum(["ok", "error", "warn"]).default("ok"),
+          turnId: z.number().int().optional(),
+          durationMs: z.number().min(0).optional(),
+          attributes: z.record(z.string(), z.unknown()).optional(),
+          error: z.string().optional(),
+        });
+        const rawList = Array.isArray(body) ? body : [body];
+        const recorded = [];
+        for (const item of rawList.slice(0, 50)) {
+          const parsed = IngestEventSchema.parse(item);
+          const span = debugTelemetry.record({
+            source: parsed.source,
+            kind: parsed.kind as TelemetryEventKind,
+            name: parsed.name,
+            status: parsed.status,
+            turnId: parsed.turnId,
+            durationMs: parsed.durationMs,
+            attributes: parsed.attributes,
+            error: parsed.error,
+          });
+          if (span) recorded.push(span.id);
+        }
+        sendJson(res, 200, { ok: true, recorded: recorded.length, enabled: debugTelemetry.isEnabled() });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "Invalid telemetry event payload",
+        });
+      }
+      return;
+    }
+
+    if (method === "DELETE" && pathname === "/api/telemetry/traces") {
+      await debugTelemetry.clear();
+      sendJson(res, 200, { ok: true, cleared: true });
       return;
     }
 
@@ -911,6 +1041,9 @@ export async function createDaemonServer(
               "/health",
               "/api/status",
               "/api/telemetry",
+              "/api/telemetry/traces",
+              "/api/telemetry/summary",
+              "/api/telemetry/ingest",
               "/api/config",
               "/api/instruct",
               "/api/confirm",
@@ -1151,6 +1284,7 @@ export async function createDaemonServer(
   const close = async (): Promise<void> => {
     orchestrator.abortCurrentTurn("shutdown");
     annotationManager.dispose();
+    await debugTelemetry.flush();
     await siwcClient.close();
     for (const client of clients.values()) {
       client.ws.terminate();
@@ -1174,6 +1308,7 @@ export async function createDaemonServer(
     annotationManager,
     macroCompiler,
     localEscalation,
+    debugTelemetry,
     claudeCliWorker,
     siwcClient,
     quotaClient,

@@ -78,6 +78,7 @@ export interface DaemonConfig {
   preferredPlannerProvider: PlannerProviderPreference;
   localModelsEnabled: boolean;
   tier0Enabled: boolean;
+  debugTelemetryEnabled: boolean;
   maxBatchSize: number;
   secrets: ProviderSecrets;
 }
@@ -94,6 +95,7 @@ export interface PublicDaemonConfig {
   preferredPlannerProvider: PlannerProviderPreference;
   localModelsEnabled: boolean;
   tier0Enabled: boolean;
+  debugTelemetryEnabled: boolean;
   maxBatchSize: number;
   providers: {
     opencode: { configured: boolean };
@@ -121,6 +123,7 @@ export const ConfigUpdateSchema = z
     preferredPlannerProvider: PlannerProviderPreferenceSchema.optional(),
     localModelsEnabled: z.boolean().optional(),
     tier0Enabled: z.boolean().optional(),
+    debugTelemetryEnabled: z.boolean().optional(),
     maxBatchSize: z.number().int().min(1).max(10).optional(),
     keys: z
       .object({
@@ -159,6 +162,16 @@ function nonEmpty(value: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function normalizeSecretValue(key: string, value: string | undefined): string | undefined {
+  const base = nonEmpty(value);
+  if (!base) return undefined;
+  if (key === "LOCAL_MLX_URL") return base;
+  // Strip accidental surrounding quotes or "Bearer " prefix when pasting from curl/docs
+  const unquoted = base.replace(/^["'`]+|["'`]+$/g, "").trim();
+  const stripped = unquoted.replace(/^Bearer\s+/i, "").trim();
+  return stripped.length > 0 ? stripped : undefined;
+}
+
 export function loadConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   overrides: Partial<Omit<DaemonConfig, "secrets">> & { secrets?: Partial<ProviderSecrets> } = {},
@@ -171,24 +184,53 @@ export function loadConfigFromEnv(
   const cursorSpeed: CursorSpeed = overrides.cursorSpeed ?? (envSpeed.success ? envSpeed.data : "fast");
 
   const secrets: ProviderSecrets = {
-    OPENCODE_API_KEY: nonEmpty(overrides.secrets?.OPENCODE_API_KEY ?? env.OPENCODE_API_KEY),
-    TYPESAFE_API_KEY: nonEmpty(overrides.secrets?.TYPESAFE_API_KEY ?? env.TYPESAFE_API_KEY),
-    DEEPSEEK_API_KEY: nonEmpty(overrides.secrets?.DEEPSEEK_API_KEY ?? env.DEEPSEEK_API_KEY),
-    FIREWORKS_API_KEY: nonEmpty(overrides.secrets?.FIREWORKS_API_KEY ?? env.FIREWORKS_API_KEY),
-    ANTHROPIC_API_KEY: nonEmpty(overrides.secrets?.ANTHROPIC_API_KEY ?? env.ANTHROPIC_API_KEY),
-    GEMINI_API_KEY: nonEmpty(overrides.secrets?.GEMINI_API_KEY ?? env.GEMINI_API_KEY),
-    OPENAI_API_KEY: nonEmpty(overrides.secrets?.OPENAI_API_KEY ?? env.OPENAI_API_KEY),
-    OPENAI_SIWC_ACCESS_TOKEN: nonEmpty(
+    OPENCODE_API_KEY: normalizeSecretValue(
+      "OPENCODE_API_KEY",
+      overrides.secrets?.OPENCODE_API_KEY ?? env.OPENCODE_API_KEY,
+    ),
+    TYPESAFE_API_KEY: normalizeSecretValue(
+      "TYPESAFE_API_KEY",
+      overrides.secrets?.TYPESAFE_API_KEY ?? env.TYPESAFE_API_KEY,
+    ),
+    DEEPSEEK_API_KEY: normalizeSecretValue(
+      "DEEPSEEK_API_KEY",
+      overrides.secrets?.DEEPSEEK_API_KEY ?? env.DEEPSEEK_API_KEY,
+    ),
+    FIREWORKS_API_KEY: normalizeSecretValue(
+      "FIREWORKS_API_KEY",
+      overrides.secrets?.FIREWORKS_API_KEY ?? env.FIREWORKS_API_KEY,
+    ),
+    ANTHROPIC_API_KEY: normalizeSecretValue(
+      "ANTHROPIC_API_KEY",
+      overrides.secrets?.ANTHROPIC_API_KEY ?? env.ANTHROPIC_API_KEY,
+    ),
+    GEMINI_API_KEY: normalizeSecretValue(
+      "GEMINI_API_KEY",
+      overrides.secrets?.GEMINI_API_KEY ?? env.GEMINI_API_KEY,
+    ),
+    OPENAI_API_KEY: normalizeSecretValue(
+      "OPENAI_API_KEY",
+      overrides.secrets?.OPENAI_API_KEY ?? env.OPENAI_API_KEY,
+    ),
+    OPENAI_SIWC_ACCESS_TOKEN: normalizeSecretValue(
+      "OPENAI_SIWC_ACCESS_TOKEN",
       overrides.secrets?.OPENAI_SIWC_ACCESS_TOKEN ?? env.OPENAI_SIWC_ACCESS_TOKEN,
     ),
-    OPENAI_SIWC_REFRESH_TOKEN: nonEmpty(
+    OPENAI_SIWC_REFRESH_TOKEN: normalizeSecretValue(
+      "OPENAI_SIWC_REFRESH_TOKEN",
       overrides.secrets?.OPENAI_SIWC_REFRESH_TOKEN ?? env.OPENAI_SIWC_REFRESH_TOKEN,
     ),
-    OPENAI_SIWC_CLIENT_ID: nonEmpty(
+    OPENAI_SIWC_CLIENT_ID: normalizeSecretValue(
+      "OPENAI_SIWC_CLIENT_ID",
       overrides.secrets?.OPENAI_SIWC_CLIENT_ID ?? env.OPENAI_SIWC_CLIENT_ID,
     ),
     LOCAL_MLX_URL: nonEmpty(overrides.secrets?.LOCAL_MLX_URL ?? env.LOCAL_MLX_URL),
   };
+
+  const debugTelemetryFromEnv =
+    env.OPENSKYDIVE_DEBUG_TELEMETRY !== undefined
+      ? !/^(?:0|false|off|no)$/i.test(env.OPENSKYDIVE_DEBUG_TELEMETRY.trim())
+      : true;
 
   return {
     host: overrides.host ?? host,
@@ -206,6 +248,7 @@ export function loadConfigFromEnv(
     preferredPlannerProvider: overrides.preferredPlannerProvider ?? "auto",
     localModelsEnabled: overrides.localModelsEnabled ?? true,
     tier0Enabled: overrides.tier0Enabled ?? true,
+    debugTelemetryEnabled: overrides.debugTelemetryEnabled ?? debugTelemetryFromEnv,
     maxBatchSize: overrides.maxBatchSize ?? 5,
     secrets,
   };
@@ -227,6 +270,7 @@ export function sanitizeConfigForApi(config: DaemonConfig): PublicDaemonConfig {
     preferredPlannerProvider: config.preferredPlannerProvider,
     localModelsEnabled: config.localModelsEnabled,
     tier0Enabled: config.tier0Enabled,
+    debugTelemetryEnabled: config.debugTelemetryEnabled,
     maxBatchSize: config.maxBatchSize,
     providers: {
       opencode: { configured: Boolean(config.secrets.OPENCODE_API_KEY) },
@@ -315,6 +359,9 @@ export class ConfigManager {
     if (patch.tier0Enabled !== undefined) {
       this.config.tier0Enabled = patch.tier0Enabled;
     }
+    if (patch.debugTelemetryEnabled !== undefined) {
+      this.config.debugTelemetryEnabled = patch.debugTelemetryEnabled;
+    }
     if (patch.maxBatchSize !== undefined) {
       this.config.maxBatchSize = patch.maxBatchSize;
     }
@@ -324,11 +371,11 @@ export class ConfigManager {
       if (candidate === null) {
         delete this.config.secrets[key];
       } else if (typeof candidate === "string") {
-        const trimmed = candidate.trim();
-        if (trimmed.length === 0) {
+        const normalized = normalizeSecretValue(key, candidate);
+        if (!normalized) {
           delete this.config.secrets[key];
         } else {
-          this.config.secrets[key] = trimmed;
+          this.config.secrets[key] = normalized;
         }
       }
     }
