@@ -486,8 +486,16 @@ private struct OverlayCanvasView: View {
     let onDismissAnnotation: (String) -> Void
     let onToggleChecklistItem: (String, String) -> Void
 
+    private var visibleAnnotations: [OverlayAnnotation] {
+        if viewModel.isAgentActing {
+            return viewModel.annotations
+        }
+        // Never leave transient cursor_point ripples lingering on screen once the agent is idle.
+        return viewModel.annotations.filter { $0.kind != .cursorPoint }
+    }
+
     private var shouldAnimateVectors: Bool {
-        !viewModel.annotations.isEmpty || (viewModel.isAgentActing && viewModel.cursorPosition != nil)
+        !visibleAnnotations.isEmpty || (viewModel.isAgentActing && viewModel.cursorPosition != nil)
     }
 
     var body: some View {
@@ -499,7 +507,7 @@ private struct OverlayCanvasView: View {
                     if viewModel.isAgentActing {
                         drawCursorTrail(in: &context)
                     }
-                    for annotation in viewModel.annotations {
+                    for annotation in visibleAnnotations {
                         drawVectorAnnotation(annotation, elapsed: elapsed, in: &context)
                     }
                 }
@@ -518,7 +526,7 @@ private struct OverlayCanvasView: View {
             }
 
             // Interactive HUD annotations (labels, checklists, labeled badges with hover-to-dismiss X).
-            ForEach(viewModel.annotations) { annotation in
+            ForEach(visibleAnnotations) { annotation in
                 overlayCard(for: annotation)
             }
         }

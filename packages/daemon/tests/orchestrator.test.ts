@@ -457,4 +457,23 @@ describe("Orchestrator observe-act-verify loop", () => {
     expect(onlineTurn.summary).toContain("email draft ready to send");
     expect(visionFetch).toHaveBeenCalledTimes(1);
   });
+
+  it("clears transient cursor_point overlay annotations as soon as a click turn completes", async () => {
+    const cm = new ConfigManager(
+      loadConfigFromEnv({}, { preferredDecisionProvider: "local-heuristic", preferredPlannerProvider: "local-planner" }),
+    );
+    const orch = new Orchestrator({
+      configManager: cm,
+      decisionRouter: new DecisionProviderRouter(cm),
+      plannerRouter: new PlannerProviderRouter(cm, new OpenAISiwcClient()),
+    });
+
+    const turn = await orch.submitInstruction({
+      text: "click Save Draft",
+      snapshot: makeMailSnapshot(),
+    });
+    expect(turn.status).toBe("completed");
+    const remaining = orch.getAnnotationManager().getAnnotations();
+    expect(remaining.some((a) => a.kind === "cursor_point")).toBe(false);
+  });
 });

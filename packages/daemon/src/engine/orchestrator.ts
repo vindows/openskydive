@@ -1055,6 +1055,7 @@ export class Orchestrator {
               y: action.y,
               text: action.type === "click" ? action.label : undefined,
               color: "#3B82F6",
+              ttlMs: 1200,
               dismissible: true,
             });
           } else if (action.type === "speak") {
@@ -1327,6 +1328,12 @@ export class Orchestrator {
         this.activeTurnId = null;
         this.activeAbortController = null;
       }
+
+      // Immediately clear transient cursor/target indicators so the blue cursor circle never lingers after a turn ends
+      this.annotationManager.clearAnnotation(`cursor-turn-${turnId}`);
+      this.annotationManager.clearAnnotation(`target-circle-turn-${turnId}`);
+      this.annotationManager.clearAnnotation(`target-arrow-turn-${turnId}`);
+      this.annotationManager.clearAnnotation(`target-label-turn-${turnId}`);
 
       this.emit({
         type: "turn_completed",
