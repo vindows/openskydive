@@ -1058,6 +1058,12 @@ public final class DaemonIPCClient: ObservableObject {
 
         let trimmed = chunk.transcriptPartial?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
+            emitDebugTelemetry(
+                kind: "macos.voice",
+                name: "voice_empty_cancelled",
+                status: "warn",
+                attributes: ["mode": voiceEngine?.voiceMode.rawValue ?? "unknown"]
+            )
             sendAudioChunk(
                 pcm16Base64: chunk.pcm16Base64,
                 sampleRateHz: chunk.sampleRateHz,
@@ -1082,6 +1088,14 @@ public final class DaemonIPCClient: ObservableObject {
         }
 
         didCancelLocalExecutionForBargeIn = false
+        emitDebugTelemetry(
+            kind: "macos.voice",
+            name: "voice_final_transcript",
+            attributes: [
+                "transcript": String(trimmed.prefix(160)),
+                "mode": voiceEngine?.voiceMode.rawValue ?? "unknown"
+            ]
+        )
         let isHandsFree = (voiceEngine?.voiceMode == .handsFree)
         if !isHandsFree {
             daemonState = .thinking
