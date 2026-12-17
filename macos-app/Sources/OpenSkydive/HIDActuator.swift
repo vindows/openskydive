@@ -38,41 +38,53 @@ public enum HIDActuatorError: LocalizedError {
 }
 
 private final class SyntheticMouseTracker: @unchecked Sendable {
+    private struct Sample {
+        let point: CGPoint
+        let timestamp: CFAbsoluteTime
+    }
+
     private let lock = NSLock()
-    private var previousPoint: CGPoint?
-    private var lastPoint: CGPoint?
-    private var lastTimestamp: CFAbsoluteTime = 0
+    private var samples: [Sample] = []
+    private let maxSamples = 48
+    private let echoWindowSeconds: CFAbsoluteTime = 0.45
 
     func record(point: CGPoint) {
         let now = CFAbsoluteTimeGetCurrent()
         lock.lock()
-        previousPoint = lastPoint ?? point
-        lastPoint = point
-        lastTimestamp = now
+        samples.append(Sample(point: point, timestamp: now))
+        if samples.count > maxSamples {
+            samples.removeFirst(samples.count - maxSamples)
+        }
         lock.unlock()
     }
 
     func isLikelyEcho(at location: CGPoint, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Bool {
         lock.lock()
-        let prev = previousPoint
-        let last = lastPoint
-        let ts = lastTimestamp
+        samples.removeAll { (now - $0.timestamp) > echoWindowSeconds }
+        let recent = samples
         lock.unlock()
 
-        guard let last, ts > 0, (now - ts) <= 0.16 else {
+        guard !recent.isEmpty else {
             return false
         }
-        let distToLast = hypot(location.x - last.x, location.y - last.y)
-        if distToLast <= 36.0 {
-            return true
-        }
-        if let prev {
-            let minX = min(prev.x, last.x) - 24.0
-            let maxX = max(prev.x, last.x) + 24.0
-            let minY = min(prev.y, last.y) - 24.0
-            let maxY = max(prev.y, last.y) + 24.0
-            if location.x >= minX && location.x <= maxX && location.y >= minY && location.y <= maxY {
+
+        for sample in recent {
+            if hypot(location.x - sample.point.x, location.y - sample.point.y) <= 44.0 {
                 return true
+            }
+        }
+
+        if recent.count >= 2 {
+            for idx in 1 ..< recent.count {
+                let a = recent[idx - 1].point
+                let b = recent[idx].point
+                let minX = min(a.x, b.x) - 28.0
+                let maxX = max(a.x, b.x) + 28.0
+                let minY = min(a.y, b.y) - 28.0
+                let maxY = max(a.y, b.y) + 28.0
+                if location.x >= minX && location.x <= maxX && location.y >= minY && location.y <= maxY {
+                    return true
+                }
             }
         }
         return false
@@ -224,6 +236,7 @@ public final class HIDActuator: @unchecked Sendable {
     ) async throws {
         try ensureNotAborted()
         let start = currentCursorLocation()
+        Self.syntheticMouseTracker.record(point: start)
         let eventType: CGEventType = isDragging ? .leftMouseDragged : .mouseMoved
 
         if speed == .instant {

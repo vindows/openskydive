@@ -105,7 +105,19 @@ function extractJsonObject(raw: string): Record<string, unknown> {
     const start = candidate.indexOf("{");
     const end = candidate.lastIndexOf("}");
     if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
+      const slice = candidate.slice(start, end + 1);
+      try {
+        return JSON.parse(slice) as Record<string, unknown>;
+      } catch {
+        // Repair 1-2 missing closing braces occasionally dropped by free-tier reasoning models.
+        for (const suffix of ["}", "}}", "]}"]) {
+          try {
+            return JSON.parse(slice + suffix) as Record<string, unknown>;
+          } catch {
+            // continue
+          }
+        }
+      }
     }
     throw new Error("Planner did not return valid JSON");
   }
@@ -195,6 +207,17 @@ const OPENCODE_GO_CHAT_ENDPOINT =
   "https://opencode.ai/inference/go/openai/v1/chat/completions";
 const OPENCODE_CONSOLE_CHAT_ENDPOINT =
   "https://opencode.ai/inference/openai/v1/chat/completions";
+const OPENROUTER_CHAT_ENDPOINT =
+  "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
+const OPENROUTER_FREE_FALLBACK_MODELS = [
+  "openrouter/free",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+] as const;
+
+export function isOpenRouterApiKey(apiKey: string | undefined): boolean {
+  return Boolean(apiKey && apiKey.trim().startsWith("sk-or-"));
+}
 
 export class DeepSeekPlannerProvider implements PlannerProvider {
   readonly name: string;
@@ -204,6 +227,7 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
   private readonly endpoint: string;
   private readonly hasCustomEndpoint: boolean;
   private activeEndpoint: string;
+  private openRouterModel: string = OPENROUTER_DEFAULT_MODEL;
   private omitThinkingParam = false;
   private readonly fetchFn: FetchLike;
 
@@ -237,19 +261,29 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
   private buildRequestBody(
     userContent: Array<Record<string, unknown>>,
     includeThinking: boolean,
+    options?: {
+      model?: string;
+      includeResponseFormat?: boolean;
+      reasoningEffort?: "low" | "minimal";
+    },
   ): Record<string, unknown> {
     const body: Record<string, unknown> = {
-      model: this.model,
+      model: options?.model ?? this.model,
       temperature: 0.1,
       max_tokens: 2048,
-      response_format: { type: "json_object" },
       messages: [
         { role: "system", content: PLANNER_SYSTEM_PROMPT },
         { role: "user", content: userContent },
       ],
     };
+    if (options?.includeResponseFormat ?? true) {
+      body.response_format = { type: "json_object" };
+    }
     if (includeThinking) {
       body.thinking = { type: "disabled" };
+    }
+    if (options?.reasoningEffort) {
+      body.reasoning = { effort: options.reasoningEffort };
     }
     return body;
   }
@@ -273,13 +307,19 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
       });
     }
 
+    const useOpenRouter =
+      this.transport === "opencode" && !this.hasCustomEndpoint && isOpenRouterApiKey(apiKey);
+
     const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
       "User-Agent": DEFAULT_USER_AGENT,
     };
 
-    if (this.transport === "opencode") {
+    if (useOpenRouter) {
+      headers["HTTP-Referer"] = "https://openskydive.local";
+      headers["X-Title"] = "OpenSkydive";
+    } else if (this.transport === "opencode") {
       headers["x-opencode-session"] = input.sessionId ?? "ses_openskydive";
     }
 
@@ -287,63 +327,117 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
       throw new Error(`${this.name} plan aborted`);
     }
 
-    const postOnce = async (endpoint: string, includeThinking: boolean): Promise<Response> =>
-      this.fetchFn(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(this.buildRequestBody(userContent, includeThinking)),
-        signal: input.signal,
-      });
+    let usedModel = this.model;
+    let response: Response;
 
-    let currentEndpoint = this.activeEndpoint;
-    let includeThinking = !this.omitThinkingParam;
-    let response = await postOnce(currentEndpoint, includeThinking);
+    if (useOpenRouter) {
+      const candidateModels = [
+        this.openRouterModel,
+        ...OPENROUTER_FREE_FALLBACK_MODELS.filter((m) => m !== this.openRouterModel),
+      ];
+      let lastResp: Response | null = null;
+      let resolvedModel = candidateModels[0];
 
-    // Some OpenAI-compatible gateways reject the DeepSeek-native `thinking` field with HTTP 400.
-    if (!response.ok && response.status === 400 && includeThinking) {
-      includeThinking = false;
-      const retryResp = await postOnce(currentEndpoint, false);
-      if (retryResp.ok) {
-        this.omitThinkingParam = true;
-      }
-      response = retryResp;
-    }
+      for (const candidateModel of candidateModels) {
+        const isFreeModel = candidateModel.endsWith(":free") || candidateModel === "openrouter/free";
+        const postOpenRouter = (includeResponseFormat: boolean) =>
+          this.fetchFn(OPENROUTER_CHAT_ENDPOINT, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(
+              this.buildRequestBody(userContent, false, {
+                model: candidateModel,
+                includeResponseFormat,
+                reasoningEffort: isFreeModel ? "low" : undefined,
+              }),
+            ),
+            signal: input.signal,
+          });
 
-    // If an OpenCode API key is pay-as-you-go (Console) rather than Go, `/inference/go` returns 401/402/403/404.
-    if (
-      !response.ok &&
-      this.transport === "opencode" &&
-      !this.hasCustomEndpoint &&
-      currentEndpoint === OPENCODE_GO_CHAT_ENDPOINT &&
-      (response.status === 401 ||
-        response.status === 402 ||
-        response.status === 403 ||
-        response.status === 404)
-    ) {
-      const consoleResp = await postOnce(OPENCODE_CONSOLE_CHAT_ENDPOINT, includeThinking);
-      if (consoleResp.ok) {
-        this.activeEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
-        currentEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
-        response = consoleResp;
-      } else if (consoleResp.status === 400 && includeThinking) {
-        const retryConsoleResp = await postOnce(OPENCODE_CONSOLE_CHAT_ENDPOINT, false);
-        if (retryConsoleResp.ok) {
-          this.activeEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
-          this.omitThinkingParam = true;
-          currentEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+        let attempt = await postOpenRouter(!isFreeModel);
+        if (!attempt.ok && attempt.status === 400 && !isFreeModel) {
+          attempt = await postOpenRouter(false);
         }
-        response = retryConsoleResp;
-      } else {
-        response = consoleResp;
+        lastResp = attempt;
+        resolvedModel = candidateModel;
+
+        if (attempt.ok) {
+          this.openRouterModel = candidateModel;
+          break;
+        }
+        if (
+          attempt.status !== 402 &&
+          attempt.status !== 404 &&
+          attempt.status !== 429 &&
+          attempt.status !== 503
+        ) {
+          break;
+        }
+      }
+
+      response = lastResp!;
+      usedModel = resolvedModel;
+    } else {
+      const postOnce = async (endpoint: string, includeThinking: boolean): Promise<Response> =>
+        this.fetchFn(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(this.buildRequestBody(userContent, includeThinking)),
+          signal: input.signal,
+        });
+
+      let currentEndpoint = this.activeEndpoint;
+      let includeThinking = !this.omitThinkingParam;
+      response = await postOnce(currentEndpoint, includeThinking);
+
+      // Some OpenAI-compatible gateways reject the DeepSeek-native `thinking` field with HTTP 400.
+      if (!response.ok && response.status === 400 && includeThinking) {
+        includeThinking = false;
+        const retryResp = await postOnce(currentEndpoint, false);
+        if (retryResp.ok) {
+          this.omitThinkingParam = true;
+        }
+        response = retryResp;
+      }
+
+      // If an OpenCode API key is pay-as-you-go (Console) rather than Go, `/inference/go` returns 401/402/403/404.
+      if (
+        !response.ok &&
+        this.transport === "opencode" &&
+        !this.hasCustomEndpoint &&
+        currentEndpoint === OPENCODE_GO_CHAT_ENDPOINT &&
+        (response.status === 401 ||
+          response.status === 402 ||
+          response.status === 403 ||
+          response.status === 404)
+      ) {
+        const consoleResp = await postOnce(OPENCODE_CONSOLE_CHAT_ENDPOINT, includeThinking);
+        if (consoleResp.ok) {
+          this.activeEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+          currentEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+          response = consoleResp;
+        } else if (consoleResp.status === 400 && includeThinking) {
+          const retryConsoleResp = await postOnce(OPENCODE_CONSOLE_CHAT_ENDPOINT, false);
+          if (retryConsoleResp.ok) {
+            this.activeEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+            this.omitThinkingParam = true;
+            currentEndpoint = OPENCODE_CONSOLE_CHAT_ENDPOINT;
+          }
+          response = retryConsoleResp;
+        } else {
+          response = consoleResp;
+        }
       }
     }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
-      throw new Error(`${this.name} HTTP ${response.status}: ${errText.slice(0, 200)}`);
+      const providerLabel = useOpenRouter ? `openrouter(${usedModel})` : this.name;
+      throw new Error(`${providerLabel} HTTP ${response.status}: ${errText.slice(0, 200)}`);
     }
 
     const json = (await response.json()) as {
+      model?: string;
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
@@ -353,14 +447,16 @@ export class DeepSeekPlannerProvider implements PlannerProvider {
 
     const promptTokens = json.usage?.prompt_tokens ?? 800;
     const completionTokens = json.usage?.completion_tokens ?? 150;
-    const costUsdEstimate = Number(
-      ((promptTokens * 0.00000014) + (completionTokens * 0.00000028)).toFixed(6),
-    );
+    const isFreeOpenRouter =
+      useOpenRouter && (usedModel.endsWith(":free") || usedModel === "openrouter/free");
+    const costUsdEstimate = isFreeOpenRouter
+      ? 0
+      : Number(((promptTokens * 0.00000014) + (completionTokens * 0.00000028)).toFixed(6));
 
     return {
       actions,
-      model: this.model,
-      provider: this.name,
+      model: useOpenRouter ? (json.model ?? usedModel) : usedModel,
+      provider: useOpenRouter ? "openrouter" : this.name,
       latencyMs: Math.max(1, Math.round(performance.now() - start)),
       costUsdEstimate,
       rawText,

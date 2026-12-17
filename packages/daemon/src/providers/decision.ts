@@ -198,7 +198,13 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
   }
 
   isConfigured(): boolean {
-    return Boolean(this.getApiKey());
+    const apiKey = this.getApiKey();
+    if (!apiKey) return false;
+    // OpenRouter keys (`sk-or-...`) do not authenticate against OpenCode's System-1 endpoint.
+    if (this.useOpenCodeGo && !this.hasCustomEndpoint && apiKey.trim().startsWith("sk-or-")) {
+      return false;
+    }
+    return true;
   }
 
   private async callSystemOne(
@@ -1201,6 +1207,32 @@ export class OpenCodeQuotaClient {
     }
 
     try {
+      if (apiKey.trim().startsWith("sk-or-") && this.endpoint === "https://opencode.ai/inference/go/v1/usage") {
+        const orResp = await this.fetchFn("https://openrouter.ai/api/v1/auth/key", {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "User-Agent": DEFAULT_USER_AGENT,
+          },
+        });
+        if (!orResp.ok) {
+          const errText = await orResp.text().catch(() => "");
+          return {
+            ok: false,
+            configured: true,
+            provider: "opencode-go",
+            error: `OpenRouter HTTP ${orResp.status}: ${errText.slice(0, 200)}`,
+          };
+        }
+        const orJson = (await orResp.json()) as Record<string, unknown>;
+        return {
+          ok: true,
+          configured: true,
+          provider: "opencode-go",
+          usage: { transport: "openrouter", ...orJson },
+        };
+      }
+
       let response = await this.fetchFn(this.endpoint, {
         method: "GET",
         headers: {

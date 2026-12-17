@@ -244,8 +244,30 @@ public final class VoiceStreamEngine: ObservableObject {
     public var onBargeIn: (() -> Void)?
     /// Invoked on `@MainActor` whenever `voiceMode` changes so the daemon stays synced.
     public var onVoiceModeChanged: ((VoiceCaptureMode) -> Void)?
+    /// Invoked on `@MainActor` to report voice lifecycle/permission diagnostics for `macos.voice` telemetry.
+    public var onVoiceDiagnostic: ((_ name: String, _ status: String, _ attributes: [String: String], _ error: String?) -> Void)?
     /// Queried to determine whether the agent is currently busy (thinking/acting/speaking) for barge-in detection.
     public var isAgentBusyProvider: (() -> Bool)?
+
+    public static func microphonePermissionLabel() -> String {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return "granted"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "not_determined"
+        @unknown default: return "unknown"
+        }
+    }
+
+    public static func speechPermissionLabel() -> String {
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: return "granted"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "not_determined"
+        @unknown default: return "unknown"
+        }
+    }
 
     private let audioEngine = AVAudioEngine()
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale.current)
@@ -405,6 +427,19 @@ public final class VoiceStreamEngine: ObservableObject {
     private func startAudioEngineIfNeeded(beginRecognitionImmediately: Bool) {
         errorMessage = nil
 
+        onVoiceDiagnostic?(
+            "voice_capture_started",
+            "ok",
+            [
+                "mode": voiceMode.rawValue,
+                "manualDictation": isManualDictationActive ? "true" : "false",
+                "pushToTalk": isPushToTalkActive ? "true" : "false",
+                "microphone": Self.microphonePermissionLabel(),
+                "speechRecognition": Self.speechPermissionLabel()
+            ],
+            nil
+        )
+
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         if micStatus == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
@@ -419,6 +454,7 @@ public final class VoiceStreamEngine: ObservableObject {
                         self.errorMessage = "Microphone access required"
                         self.isPushToTalkActive = false
                         self.isManualDictationActive = false
+                        self.onVoiceDiagnostic?("voice_error", "error", ["stage": "mic_permission"], self.errorMessage)
                     }
                 }
             }
@@ -428,6 +464,7 @@ public final class VoiceStreamEngine: ObservableObject {
             errorMessage = "Microphone access denied"
             isPushToTalkActive = false
             isManualDictationActive = false
+            onVoiceDiagnostic?("voice_error", "error", ["stage": "mic_permission", "status": Self.microphonePermissionLabel()], errorMessage)
             return
         }
 
@@ -443,9 +480,19 @@ public final class VoiceStreamEngine: ObservableObject {
                         self.startAudioEngineIfNeeded(beginRecognitionImmediately: beginRecognitionImmediately)
                     } else {
                         self.errorMessage = "Speech recognition permission denied"
+                        self.isPushToTalkActive = false
+                        self.isManualDictationActive = false
+                        self.onVoiceDiagnostic?("voice_error", "error", ["stage": "speech_permission", "status": Self.speechPermissionLabel()], self.errorMessage)
                     }
                 }
             }
+            return
+        }
+        guard speechStatus == .authorized else {
+            errorMessage = "Speech recognition permission denied"
+            isPushToTalkActive = false
+            isManualDictationActive = false
+            onVoiceDiagnostic?("voice_error", "error", ["stage": "speech_permission", "status": Self.speechPermissionLabel()], errorMessage)
             return
         }
 
@@ -508,8 +555,20 @@ public final class VoiceStreamEngine: ObservableObject {
         do {
             try audioEngine.start()
             isStreaming = true
+            onVoiceDiagnostic?(
+                "voice_engine_started",
+                "ok",
+                [
+                    "mode": voiceMode.rawValue,
+                    "hwSampleRate": String(Int(hwFormat.sampleRate)),
+                    "hwChannels": String(hwFormat.channelCount),
+                    "recognizerAvailable": (speechRecognizer?.isAvailable == true) ? "true" : "false"
+                ],
+                nil
+            )
         } catch {
             errorMessage = "Audio engine error: \(error.localizedDescription)"
+            onVoiceDiagnostic?("voice_error", "error", ["stage": "audio_engine_start"], errorMessage)
             stopAudioEngineInternal()
         }
     }
@@ -673,11 +732,14 @@ public final class VoiceStreamEngine: ObservableObject {
                     finalizeCurrentUtterance(stopEngineIfPushToTalk: voiceMode == .pushToTalk)
                     return
                 }
-            } else if !hasHeardSpeechInManualDictation
+            } else if trimmedPartial.isEmpty
                 && manualDictationStartedAt > 0
-                && (now - manualDictationStartedAt) >= Self.autoSendMaxIdleTimeoutSec
+                && (
+                    (now - manualDictationStartedAt) >= Self.autoSendMaxIdleTimeoutSec
+                    || (hasHeardSpeechInManualDictation && (now - lastVoiceActivityMono) >= 2.2)
+                )
             {
-                // Auto-cancel if user double-tapped accidentally and stayed silent.
+                // Auto-cancel if speaker stayed silent or ambient noise tripped RMS without producing speech text.
                 isManualDictationActive = false
                 hasHeardSpeechInManualDictation = false
                 if voiceMode == .pushToTalk {

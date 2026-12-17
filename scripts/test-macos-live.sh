@@ -51,8 +51,10 @@ console.log(active.join(", "));
 ' "$CONFIG_JSON")
 info "Configured providers: ${CONFIGURED_PROVIDERS:-NONE}"
 
-# Clear old traces so this run's telemetry is crystal clear
-curl -sf -X DELETE "$DAEMON_URL/api/telemetry/traces" >/dev/null || true
+# Preserve existing traces by default; pass --clear-traces or OPENSKYDIVE_CLEAR_TRACES=1 to reset.
+if [[ "${1:-}" == "--clear-traces" || "${OPENSKYDIVE_CLEAR_TRACES:-0}" == "1" ]]; then
+  curl -sf -X DELETE "$DAEMON_URL/api/telemetry/traces" >/dev/null || true
+fi
 
 # 2. Test App Launch ("Can you open the Apple reminders app?")
 echo ""

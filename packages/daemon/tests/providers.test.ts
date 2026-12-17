@@ -372,6 +372,57 @@ describe("Planner Providers & OpenAI SIWC", () => {
     }
   });
 
+  it("auto-routes OpenRouter sk-or- keys in OPENCODE_API_KEY and falls back to openrouter/free on HTTP 402", async () => {
+    const orFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { message: "Insufficient credits", code: 402 } }, 402),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+          choices: [
+            {
+              message: {
+                content:
+                  '{"actions":[{"type":"speak","text":"I see a browser window."},{"type":"done","summary":"Described screen."}]',
+              },
+            },
+          ],
+        }),
+      );
+
+    const planner = new DeepSeekPlannerProvider({
+      transport: "opencode",
+      getApiKey: () => "sk-or-v1-testkey123",
+      fetchFn: orFetch,
+    });
+
+    const result = await planner.plan({
+      instruction: "What do you see on the screen?",
+      snapshot: makeSnapshot(true),
+      sessionId: "turn-or-1",
+    });
+
+    expect(orFetch).toHaveBeenCalledTimes(2);
+    expect(orFetch.mock.calls[0][0]).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(orFetch.mock.calls[1][0]).toBe("https://openrouter.ai/api/v1/chat/completions");
+    const firstBody = JSON.parse(String(orFetch.mock.calls[0][1]?.body));
+    const secondBody = JSON.parse(String(orFetch.mock.calls[1][1]?.body));
+    expect(firstBody.model).toBe("deepseek/deepseek-v4.1-flash");
+    expect(secondBody.model).toBe("openrouter/free");
+    expect(result.provider).toBe("openrouter");
+    expect(result.costUsdEstimate).toBe(0);
+    expect(result.actions[0]).toMatchObject({ type: "speak", text: "I see a browser window." });
+
+    const orDecision = new TypeSafeDecisionProvider({
+      getApiKey: () => "sk-or-v1-testkey123",
+      useOpenCodeGo: true,
+      fetchFn: orFetch,
+    });
+    expect(orDecision.isConfigured()).toBe(false);
+  });
+
   it("Claude Computer Use sends computer_toolset_20260801 & browser_toolset_20260801 and parses batched tool_use", async () => {
     const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
       jsonResponse({

@@ -1225,6 +1225,21 @@ export class Orchestrator {
           break;
         }
 
+        // Pure verbal answers to informational questions should complete immediately without re-querying the planner
+        if (
+          isInformationalQuestion(input.text) &&
+          batchActions.length > 0 &&
+          batchActions.every((a) => a.type === "speak")
+        ) {
+          const lastSpeak = batchActions[batchActions.length - 1];
+          finalStatus = "completed";
+          finalSummary =
+            lastSpeak?.type === "speak" && lastSpeak.text.trim()
+              ? lastSpeak.text.trim()
+              : "Answered verbally";
+          break;
+        }
+
         // Wait briefly on FrameStreamEngine UI settle ticks when live frames are streaming
         if (this.frameStream.isStreaming() && !signal.aborted) {
           const settle = await this.frameStream.waitForSettle(400, signal);

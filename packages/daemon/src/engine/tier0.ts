@@ -4,7 +4,7 @@ export interface Tier0Match {
   actions: AgentAction[];
   confidence: number;
   latencyMs: number;
-  rule: "focus_app" | "open_url" | "hotkey" | "ax_click";
+  rule: "focus_app" | "open_url" | "hotkey" | "scroll" | "ax_click";
   matchedNode?: AXNode;
 }
 
@@ -384,6 +384,30 @@ export function matchTier0(
         rule: "hotkey",
       };
     }
+  }
+
+  // 3b. Directional Scroll (deterministic at display center)
+  const scrollMatch = cleaned.match(
+    /^scroll\s+(up|down|left|right)(?:\s+(?:a\s+bit|a\s+little|more|further|the\s+page))?[.!?]*$/i,
+  );
+  if (scrollMatch) {
+    const dir = scrollMatch[1].toLowerCase();
+    const x = Math.round(snapshot.display.frame.x + snapshot.display.widthPoints / 2);
+    const y = Math.round(snapshot.display.frame.y + snapshot.display.heightPoints / 2);
+    return {
+      actions: [
+        {
+          type: "scroll",
+          x,
+          y,
+          deltaX: dir === "left" ? -300 : dir === "right" ? 300 : 0,
+          deltaY: dir === "up" ? -300 : dir === "down" ? 300 : 0,
+        },
+      ],
+      confidence: 0.96,
+      latencyMs: Math.max(0.01, performance.now() - start),
+      rule: "scroll",
+    };
   }
 
   // 4. Direct AX node click/toggle/select

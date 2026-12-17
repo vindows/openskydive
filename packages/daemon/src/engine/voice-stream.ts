@@ -300,6 +300,9 @@ export class VoiceStreamEngine {
     this.vadActive = false;
 
     if (!partialText) {
+      if (this.orchestrator.getActiveTurnId() === null && this.orchestrator.getState() === "listening") {
+        this.orchestrator.setIdle("Idle");
+      }
       return { action: "none" };
     }
 

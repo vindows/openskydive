@@ -363,6 +363,16 @@ public final class DaemonIPCClient: ObservableObject {
             self?.syncVoiceModeToDaemon(mode)
         }
 
+        voiceEngine?.onVoiceDiagnostic = { [weak self] name, status, attributes, error in
+            self?.emitDebugTelemetry(
+                kind: "macos.voice",
+                name: name,
+                status: status,
+                attributes: attributes,
+                error: error
+            )
+        }
+
         voiceEngine?.isAgentBusyProvider = { [weak self] in
             guard let self else { return false }
             if self.actuator.isSpeaking {
@@ -811,6 +821,8 @@ public final class DaemonIPCClient: ObservableObject {
                     "screenRecording": ScreenCaptureEngine.hasScreenCapturePermission() ? "granted" : "missing",
                     "accessibility": AXTreeCollector.isAccessibilityTrusted(prompt: false) ? "granted" : "missing",
                     "inputMonitoring": CGPreflightListenEventAccess() ? "granted" : "missing",
+                    "microphone": VoiceStreamEngine.microphonePermissionLabel(),
+                    "speechRecognition": VoiceStreamEngine.speechPermissionLabel(),
                     "keychainKeyNames": secretsStore.daemonEnvironmentVariables().keys.sorted().joined(separator: ",")
                 ]
             )
@@ -1275,6 +1287,14 @@ public final class DaemonIPCClient: ObservableObject {
             ? "Panic abort (Double-Esc)"
             : "Paused — human took control"
 
+        emitDebugTelemetry(
+            kind: "macos.takeover",
+            name: "human_takeover",
+            status: "warn",
+            turnId: currentTurnId,
+            attributes: ["reason": reason.rawValue]
+        )
+
         send(
             .humanTakeover(
                 reason: reason,
@@ -1468,6 +1488,12 @@ public final class DaemonIPCClient: ObservableObject {
                         durationMs: Date().timeIntervalSince(hidStart) * 1000.0,
                         attributes: ["actionIndex": "\(index)"]
                     )
+                    // Release takeover guard once the final physical HID action finishes so delayed
+                    // WindowServer cursor echoes or post-action settle frames never abort a completed action.
+                    if index == actions.count - 1 {
+                        self.takeoverMonitor.isAgentActing = false
+                        self.liveCursorPosition = nil
+                    }
                     let snapshotAfter: ScreenSnapshot?
                     if let streamEngine = self.streamCaptureEngine, streamEngine.isStreaming {
                         snapshotAfter = await streamEngine.waitForSettledSnapshot(timeoutMs: 420)

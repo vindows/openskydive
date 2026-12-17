@@ -1139,6 +1139,43 @@ describe("Milestone 2: REST & WebSocket Endpoints", () => {
     );
     expect(completedVoiceTurn.stepsExecuted).toBe(1);
 
+    // 4b. Empty finalized audio chunk must return daemon state from listening -> idle
+    const beforeEmptyCancelIdx = consoleClient.messages.length;
+    consoleClient.ws.send(
+      JSON.stringify({
+        type: "audio_chunk",
+        pcm16Base64: "",
+        rmsLevel: 0.25,
+        isFinal: false,
+      }),
+    );
+    await waitFor(() =>
+      consoleClient.messages
+        .slice(beforeEmptyCancelIdx)
+        .find(
+          (m): m is Extract<DaemonToClientMessage, { type: "status" }> =>
+            m.type === "status" && m.state === "listening",
+        ),
+    );
+    const afterListeningIdx = consoleClient.messages.length;
+    consoleClient.ws.send(
+      JSON.stringify({
+        type: "audio_chunk",
+        pcm16Base64: "",
+        rmsLevel: 0,
+        isFinal: true,
+      }),
+    );
+    const emptyCancelIdle = await waitFor(() =>
+      consoleClient.messages
+        .slice(afterListeningIdx)
+        .find(
+          (m): m is Extract<DaemonToClientMessage, { type: "status" }> =>
+            m.type === "status" && m.state === "idle" && m.message === "Idle",
+        ),
+    );
+    expect(emptyCancelIdle.state).toBe("idle");
+
     // 5. GET /api/worker/claude-cli
     const claudeRes = (await fetch(`${daemon.url}/api/worker/claude-cli`).then((r) =>
       r.json(),

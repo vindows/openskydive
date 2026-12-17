@@ -160,6 +160,29 @@ describe("Tier 0 deterministic fast-path", () => {
     expect(linuxCopy?.actions[0]).toEqual({ type: "hotkey", keys: ["Control", "c"] });
   });
 
+  it("maps directional scroll commands deterministically at display center", () => {
+    const down = matchTier0("scroll down", makeSnapshot());
+    expect(down).not.toBeNull();
+    expect(down?.rule).toBe("scroll");
+    expect(down?.actions[0]).toEqual({
+      type: "scroll",
+      x: 720,
+      y: 450,
+      deltaX: 0,
+      deltaY: 300,
+    });
+
+    const politeUp = matchTier0("Can you scroll up a bit?", makeSnapshot());
+    expect(politeUp?.rule).toBe("scroll");
+    expect(politeUp?.actions[0]).toEqual({
+      type: "scroll",
+      x: 720,
+      y: 450,
+      deltaX: 0,
+      deltaY: -300,
+    });
+  });
+
   it("returns null for multi-step or open-ended instructions so Tier 1/2 take over", () => {
     const snap = makeSnapshot();
     expect(matchTier0("compose email to bob@example.com subject Hi body Hello and send", snap)).toBeNull();
