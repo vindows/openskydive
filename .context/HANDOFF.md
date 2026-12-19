@@ -1,9 +1,9 @@
 # OpenSkydive — Full Project Context & Continuity Handoff
 
-**Last Updated:** December 15, 2026  
+**Last Updated:** December 18, 2026  
 **Canonical Standalone Repository:** `https://github.com/vindows/openskydive` (`main`)  
 **Origin Monorepo PR:** `vindows/cloud-agents` -> branch `cursor/openskydive-build-5837` ([PR #18](https://github.com/vindows/cloud-agents/pull/18))  
-**Status:** Milestones 1, 2, and 3 built, Gauntlet-verified, and live-dogfooded on Linux X11 + real Chrome in pure-local mode (`60/60` TS tests, `13/13` Python tests, `16/16` live Chrome dogfood scenarios passing).
+**Status:** Milestones 1–3 built, Gauntlet-verified, and live-verified on real Apple Silicon macOS (`/Applications/OpenSkydive.app` stably signed with Developer ID Application + local daemon on `:4789`, `71/71` TS tests, `13/13` Python tests, live voice/vision/HID E2E passing).
 
 ---
 
@@ -39,9 +39,12 @@ openskydive/
 │   ├── HANDOFF.md                      # This master continuity dossier
 │   ├── GAUNTLET_LOOP.md                # Gauntlet Loop protocol + full M1/M2/M3 Blind Critic ledger
 │   └── dogfood-reports/                # Verified live Chrome dogfood JSON outputs (m1/m2/m3)
-├── docs/research/
-│   ├── skydive-architecture-review.md  # Phase 1 research (OpenAI Skydive, Clicky audit, models, ToS)
-│   └── openskydive-build-plan.md       # Phase 2 research (Decision models, OpenCode Go, MLX, M1-M3 plan)
+├── docs/
+│   ├── research/
+│   │   ├── skydive-architecture-review.md  # Phase 1 research (OpenAI Skydive, Clicky audit, models, ToS)
+│   │   ├── openskydive-build-plan.md       # Phase 2 research (Decision models, OpenCode Go, MLX, M1-M3 plan)
+│   │   └── telemetry-request-actions.md    # Live macOS telemetry audit (requests vs. routing vs. actions)
+│   └── artifacts/                          # Floating pill & M3 Web Console reference screenshots
 ├── packages/
 │   ├── protocol/                       # @openskydive/protocol — canonical Zod schemas & TS types
 │   │   ├── src/index.ts
